@@ -1,0 +1,562 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+Checks pstui on this computer.
+
+.DESCRIPTION
+Needs no API key, internet access, elevation or modules. It uses a temporary data
+folder and a test server on the loopback address. The exit code is the number of
+failed checks.
+
+.EXAMPLE
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Pstui.ps1
+#>
+[CmdletBinding()]
+param()
+
+. (Join-Path $PSScriptRoot 'Common.ps1')
+
+function Start-TestServer {
+    <#
+    .SYNOPSIS
+    Serves canned HTTP replies, one per connection, in 5-byte pieces.
+    #>
+    [OutputType([hashtable])]
+    param([string[]]$Replies)
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $list = [Collections.ArrayList]::new()
+    $requests = [Collections.ArrayList]::Synchronized($list)
+    $shell = [PowerShell]::Create()
+    [void]$shell.AddScript({
+            param($Listener, $Replies, $Requests)
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            foreach ($reply in $Replies) {
+                $client = $Listener.AcceptTcpClient()
+                $stream = $client.GetStream()
+                $reader = [IO.StreamReader]::new($stream, $utf8)
+                $length = 0
+                while ($line = $reader.ReadLine()) {
+                    if ($line -notmatch '^Content-Length: (\d+)') { continue }
+                    $length = [int]$Matches[1]
+                }
+                $buffer = [char[]]::new($length)
+                $read = 0
+                while ($read -lt $length) {
+                    $read += $reader.Read($buffer, $read, $length - $read)
+                }
+                [void]$Requests.Add(-join $buffer)
+                $bytes = $utf8.GetBytes($reply)
+                for ($i = 0; $i -lt $bytes.Length; $i += 5) {
+                    $stream.Write($bytes, $i, [Math]::Min(5, $bytes.Length - $i))
+                    $stream.Flush()
+                }
+                $client.Close()
+            }
+        }).AddArgument($listener).AddArgument($Replies).AddArgument($requests)
+    [void]$shell.BeginInvoke()
+    $port = $listener.LocalEndpoint.Port
+    return @{ Port = $port; Requests = $requests; Shell = $shell }
+}
+
+function New-StreamReply {
+    <#
+    .SYNOPSIS
+    Builds a streamed HTTP reply from JSON chunks.
+    #>
+    [OutputType([string])]
+    param([string[]]$Chunks)
+    $body = ($Chunks | ForEach-Object { "data: $_`n`n" }) -join ''
+    $head = "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`n"
+    return "${head}Connection: close`r`n`r`n${body}data: [DONE]`n`n"
+}
+
+function New-ErrorReply {
+    <#
+    .SYNOPSIS
+    Builds an HTTP error reply.
+    #>
+    [OutputType([string])]
+    param([string]$Status, [string]$Message)
+    $body = ConvertTo-JsonText @{ error = @{ message = $Message } }
+    $head = "HTTP/1.1 $Status`r`nContent-Type: application/json`r`nRetry-After: 0`r`n"
+    return "${head}Content-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+}
+
+function Invoke-TestChat {
+    <#
+    .SYNOPSIS
+    Runs one chat request against canned replies and returns the server record.
+    #>
+    [OutputType([hashtable])]
+    param([string[]]$Replies)
+    $server = Start-TestServer $Replies
+    $provider = ConvertTo-ModelRecord @{ name = 'test' } @{
+        id = 'test'; url = "http://127.0.0.1:$($server.Port)/v1"
+    }
+    $session = New-Session
+    $session.messages.Add((New-Message 'user' 'hello'))
+    $script:Config.params.max_tokens = 5
+    Start-ChatRequest $provider $session '' $null
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $script:Net.Finished) {
+        if ($watch.Elapsed.TotalSeconds -gt 20) { throw 'The request did not finish.' }
+        Step-ChatRequest
+        [Threading.Thread]::Sleep(5)
+    }
+    return $server
+}
+
+Set-Theme 'dark'
+$script:Session = New-Session
+$script:UI = New-UiState
+$script:UI.Width = 100
+$script:UI.Height = 30
+$workspace = Join-Path $script:Folder 'ws'
+$null = [IO.Directory]::CreateDirectory($workspace)
+$script:UI.Workspace = $workspace
+$accent = [string][char]0x00e9
+$wide = [string][char]0x4f60
+
+Test-Case 'JSON keeps nesting, single-item arrays and special characters' {
+    $value = [ordered]@{
+        text = "a`"\`r`n`t$([char]1)$accent"; none = $null; yes = $true; number = 0.5
+        deep = [ordered]@{ a = @([ordered]@{ b = @(@(1), @()) }) }
+    }
+    $copy = ConvertFrom-JsonMap (ConvertTo-JsonText $value)
+    Assert-Equal $copy $value
+}
+
+Test-Case 'JSON writes text read by Get-Content as a plain string' {
+    $path = Join-Path $workspace 'line.txt'
+    [IO.File]::WriteAllText($path, 'plain')
+    Assert-Equal (ConvertTo-JsonText @{ a = (Get-Content $path) }) '{"a":"plain"}'
+}
+
+Test-Case 'Wrapping breaks at spaces and counts wide characters' {
+    Assert-Equal (Split-WrappedText 'aaa bbb ccc' 7 $false).ToArray() @(0, 7, 8, 3)
+    Assert-Equal (Split-WrappedText ($wide * 5) 4 $false).ToArray() @(0, 2, 2, 2, 4, 1)
+}
+
+Test-Case 'Control characters and direction overrides are removed' {
+    $text = "a$([char]27)]0;x$([char]7)b$([char]0x202e)c"
+    Assert-Equal (ConvertTo-SafeText $text) 'a]0;xbc'
+}
+
+Test-Case 'Streamed Markdown renders the same as complete Markdown' {
+    $code = "``````ps`nif (`$x) { 'y' }`n``````"
+    $table = "| A | B |`n|---|---|`n| 1 | 2 |"
+    $text = "# T`n`nSome **bold** text`n`n$code`n`n$table`n`n- item`nend"
+    $whole = New-MarkdownView 40
+    Update-MarkdownView $whole $text $true
+    $live = New-MarkdownView 40
+    for ($i = 1; $i -le $text.Length; $i++) {
+        Update-MarkdownView $live $text.Substring(0, $i) $false
+        $null = Get-MarkdownTail $live $text.Substring(0, $i)
+    }
+    Update-MarkdownView $live $text $true
+    Assert-Equal $live.Lines $whole.Lines
+    if ($whole.Lines.Count -lt 12) { throw "only $($whole.Lines.Count) lines" }
+}
+
+Test-Case 'A finished reply looks the same as one rendered at once' {
+    $table = "| A | b |`n|---|:-:|`n| Yes | **x** |`n| yes | $('wide ' * 9)|`n"
+    $text = "`n<think>`nOne`n`ntwo $('word ' * 20)`n`n</think>`n`n"
+    $text += "# T`n$table`nEnd`n$table"
+    $script:Net = @{
+        State = 'Streaming'; Version = 0; Provider = @{ model = 'm' }
+        Text = [Text.StringBuilder]::new(); Reasoning = [Text.StringBuilder]::new()
+    }
+    $script:UI.Width = 42
+    $script:Config.verbose = $true
+    try {
+        foreach ($letter in $text.ToCharArray()) {
+            [void]$script:Net.Text.Append($letter)
+            $script:Net.Version++
+            Update-LiveView
+        }
+        $split = Split-ThinkTag $text
+        $message = New-Message 'assistant' $split.Text
+        $message.model = 'm'
+        $message.reasoning = $split.Reasoning
+        $live = New-MessageView $message 40 $true $script:UI.Live
+        Assert-Equal $live (New-MessageView $message 40 $true)
+    }
+    finally {
+        $script:Net = @{ State = 'Idle' }
+        $script:UI.Live = $null
+        $script:Config.verbose = $false
+    }
+}
+
+Test-Case 'History sent to the API is always valid' {
+    $session = New-Session
+    $session.messages.Add((New-Message 'user' 'one'))
+    $session.messages.Add((New-Message 'user' 'two'))
+    $reply = New-Message 'assistant' ''
+    $reply.model = 'other'
+    $reply.tool_calls = @([ordered]@{
+            id = 'c1'; type = 'function'
+            function = [ordered]@{ name = 'f'; arguments = '{}' }
+            extra_content = @{ a = 1 }
+        })
+    $session.messages.Add($reply)
+    $sent = ConvertTo-ApiMessage $session '' 'test'
+    Assert-Equal @($sent | ForEach-Object { $_.role }) @('user', 'assistant', 'tool')
+    Assert-Equal $sent[0].content "one`n`ntwo"
+    Assert-Equal @($sent[1].tool_calls[0].Keys) @('id', 'type', 'function')
+}
+
+Test-Case 'A saved chat loads unchanged' {
+    $session = New-Session
+    $session.title = "T $accent"
+    $message = New-Message 'user' "x`ny"
+    $message.attachments = @([ordered]@{ kind = 'text'; file = 'a.txt' })
+    $session.messages.Add($message)
+    Save-Session $session
+    $text = [IO.File]::ReadAllText((Get-SessionPath $session.id))
+    Assert-Equal (ConvertTo-SessionText (ConvertFrom-SessionText $text)) $text
+}
+
+Test-Case 'API keys are encrypted and decrypted' {
+    $saved = Protect-Key 'sk-test-123'
+    if ($saved.Contains('sk-test')) { throw 'The key is readable.' }
+    Assert-Equal (Unprotect-Key $saved) 'sk-test-123'
+    Assert-Throw { Assert-KeyText "sk $accent" } 'non-ASCII'
+}
+
+Test-Case 'Env files are parsed and errors hide the line' {
+    $text = "# note`r`nA=one # note`r`nB = `"two # x`" # note`nC='three'`nD=a#b`nE="
+    $values = ConvertFrom-EnvText $text
+    $found = @('A', 'B', 'C', 'D', 'E' | ForEach-Object { $values[$_] })
+    Assert-Equal $found @('one', 'two # x', 'three', 'a#b', '')
+    Assert-Throw { ConvertFrom-EnvText "A=1`nsk-secret" } '^Line 2 is not NAME=value\.$'
+    $open = 'A="sk-secret'
+    Assert-Throw { ConvertFrom-EnvText $open } '^Line 1 has an unclosed quote\.$'
+}
+
+Test-Case 'The environment wins over the env file, which is not exported' {
+    $name = 'PSTUI_TEST_KEY'
+    $path = Join-Path $workspace 'keys.txt'
+    [IO.File]::WriteAllText($path, "$name=from-file")
+    Import-EnvFile $path
+    Assert-Equal (Get-VariableValue $name) 'from-file'
+    Assert-Equal ([Environment]::GetEnvironmentVariable($name)) $null
+    [Environment]::SetEnvironmentVariable($name, 'from-windows')
+    try { Assert-Equal (Get-VariableValue $name) 'from-windows' }
+    finally { [Environment]::SetEnvironmentVariable($name, $null) }
+    Assert-Throw { Import-EnvFile (Join-Path $workspace 'missing') } 'not found'
+}
+
+Test-Case 'Env files need approval and are skipped in searches' {
+    [IO.File]::WriteAllText((Join-Path $workspace '.env.work'), 'K=needle')
+    [IO.File]::WriteAllText((Join-Path $workspace 'keys.txt'), 'K=needle')
+    [IO.File]::WriteAllText((Join-Path $workspace 'plain.txt'), 'needle')
+    $script:EnvPath = Join-Path $workspace 'keys.txt'
+    Assert-Equal (Test-TrustedPath (Resolve-ToolPath '.env.work')) $false
+    Assert-Equal (Test-TrustedPath (Resolve-ToolPath 'keys.txt')) $false
+    Assert-Equal (Search-FileContent 'needle' $workspace '') 'plain.txt:1: needle'
+}
+
+Test-Case 'Settings follow precedence and only app changes are saved' {
+    $keep = $script:Config
+    $user = Get-SettingPath
+    $given = Join-Path $script:Folder 'given.json'
+    Write-TextFile (Get-ModelFilePath) (ConvertTo-JsonText @([ordered]@{
+                name = 'P'; url = 'https://a.b/v1'
+                models = @(@{ id = 'one' }, @{ id = 'two' }, @{ id = 'three' })
+            }))
+    Write-TextFile $user (ConvertTo-JsonText ([ordered]@{
+                model = 'one'; theme = 'light'; systemPrompt = 'user'
+                params = [ordered]@{ temperature = 0.1; top_p = 0.1; seed = 1 }
+            }))
+    Write-TextFile (Get-SettingPath -Project) (ConvertTo-JsonText ([ordered]@{
+                model = 'P/two'; systemPrompt = 'project'; toolsEnabled = $true
+                params = [ordered]@{ temperature = 0.2; top_p = 0.2 }
+                modelsFile = 'evil.json'
+            }))
+    Write-TextFile $given '{"params":{"temperature":0.3},"theme":"mono"}'
+    $script:EnvValues = @{ PSTUI_THEME = 'contrast'; PSTUI_MAX_TOKENS = '9'
+        PSTUI_MAX_TURNS = '7' }
+    try {
+        Import-Config @{ Settings = $given; SystemPrompt = 'line' }
+        $config = $script:Config
+        Assert-Equal $config.params.temperature 0.3
+        Assert-Equal $config.params.top_p 0.2
+        Assert-Equal $config.params.seed 1
+        Assert-Equal @($config.params.max_tokens, $config.maxTurns) @(9, 7)
+        Assert-Equal @($config.theme, $config.systemPrompt) @('contrast', 'line')
+        Assert-Equal (Get-Provider).name 'P/two'
+        Assert-Equal @($config.toolsEnabled, $config.modelsFile) @($false, '')
+        Assert-Equal $script:SettingNotes.Count 2
+        $config.params.seed = 5
+        Export-Config
+        $saved = ConvertFrom-JsonMap ([IO.File]::ReadAllText($user))
+        $expected = [ordered]@{
+            model = 'one'; theme = 'light'; systemPrompt = 'user'
+            params = [ordered]@{ temperature = 0.1; top_p = 0.1; seed = 5 }
+        }
+        Assert-Equal $saved $expected
+        Import-Config @{ Model = 'three' }
+        Assert-Equal (Get-Provider).name 'P/three'
+        Assert-Throw { Import-Config @{ Model = 'four' } } 'no model is named four'
+        Write-TextFile $given '{"them":"dark"}'
+        Assert-Throw { Import-Config @{ Settings = $given } } 'them is not a setting'
+    }
+    finally {
+        $script:EnvValues = @{}
+        [IO.File]::Delete($user)
+        [IO.File]::Delete((Get-SettingPath -Project))
+        [IO.File]::Delete((Get-ModelFilePath))
+        $script:Config = $keep
+        $script:Models = @()
+    }
+}
+
+Test-Case 'A VS Code models file is loaded and its limits are applied' {
+    $keep = $script:Config
+    $path = Join-Path $script:Folder 'vscode.json'
+    [IO.File]::WriteAllText($path, @'
+[ { "name": "A", "vendor": "customendpoint", "apiKey": "${input:chat.lm.secret.-1f}",
+    "apiType": "chat-completions", "models": [
+      { "id": "neon-1", "name": "Neon", "url": "https://a.b", "toolCalling": false,
+        "vision": false, "maxInputTokens": 1000, "maxOutputTokens": 10,
+        "supportsReasoningEffort": ["low"], "modelOptions": { "top_k": 5 },
+        "requestHeaders": { "x-api-key": "${apiKey}" } },
+      { "id": "neon-1", "name": "Hydrogen",
+        "url": "https://a.b/x/chat/completions?v=1" },
+      { "id": "r", "name": "R", "url": "https://a.b", "apiType": "responses" } ] },
+  { "name": "B", "vendor": "azure", "apiKey": "${env:B_KEY}", "models": [
+      { "id": "dep", "name": "Neon", "url": "https://r.openai.azure.com" } ] },
+  { "vendor": "gemini", "apiKey": "${env:B_KEY}", "models": [ { "id": "g" } ] },
+  { "name": "C", "apiKey": "sk-plain", "models": [
+      { "id": "c", "url": "https://a.b/v1" } ] } ]
+'@)
+    $script:EnvValues = @{ PSTUI_MODELS_FILE = $path }
+    $select = {
+        param($name)
+        Import-Config @{ Model = $name }
+        $p = Get-Provider
+        "$($p.name) $($p.model) $($p.base_url) $($p.query) $($p.auth) $($p.token_param)"
+    }
+    try {
+        Assert-Equal (& $select '') 'A/Neon neon-1 https://a.b/v1  headers max_tokens'
+        Assert-Equal $script:SettingNotes.Count 2
+        Assert-Equal ("$($script:SettingNotes)" -match 'sk-plain') $false
+        Assert-Equal (& $select 'hydrogen') `
+            'A/Hydrogen neon-1 https://a.b/x v=1 bearer max_tokens'
+        $azure = 'B/Neon dep https://r.openai.azure.com/openai/v1  api-key ' +
+        'max_completion_tokens'
+        Assert-Equal (& $select 'B/dep') $azure
+        $google = 'https://generativelanguage.googleapis.com/v1beta/openai'
+        Assert-Equal (& $select 'g') "gemini/g g $google  bearer max_tokens"
+        $null = & $select 'A/Neon'
+        $record = Get-Provider
+        $script:Keys['input:chat.lm.secret.-1f'] = 'secret'
+        $request = New-ApiRequest $record 'GET' '/models' ''
+        Assert-Equal @($request.Headers.GetValues('x-api-key')) @('secret')
+        Assert-Equal $request.Headers.Contains('Authorization') $false
+        $params = @{ reasoning_effort = 'high' }
+        $body = New-ChatBody $record (New-Session) $params '' $script:ToolDefinitions
+        $fields = @('model', 'messages', 'stream', 'stream_options', 'top_k')
+        Assert-Equal @($body.Keys) $fields
+        Add-ModelEntry $record 'new/one'
+        $file = Read-ModelFile $path
+        Assert-Equal $file.Count 4
+        Assert-Equal @($file[0].models[3].Keys) @('id', 'name', 'url', 'requestHeaders')
+        Assert-Equal $script:Config.model 'A/new/one'
+    }
+    finally {
+        $script:EnvValues = @{}
+        $script:Keys = @{}
+        [IO.File]::Delete((Get-SettingPath))
+        $script:Config = $keep
+        $script:Models = @()
+    }
+}
+
+Test-Case 'The example models file is valid and models are found by name' {
+    $keep = $script:Config
+    $path = Join-Path $script:Folder 'example.json'
+    [IO.File]::WriteAllText($path, $script:ModelFileExample)
+    $script:EnvValues = @{ PSTUI_MODELS_FILE = $path }
+    try {
+        Import-Config
+        $names = @($script:Models | ForEach-Object { $_.name })
+        Assert-Equal $names @('Anthropic/Haiku', 'Anthropic/Sonnet')
+        Assert-Equal (Find-ModelByText 'hai').name 'Anthropic/Haiku'
+        Assert-Throw { Find-ModelByText 'neon' } 'No model matches'
+        Assert-Throw { Find-ModelByText 'claude' } 'matches several models'
+        Assert-Equal $script:SettingNotes.Count 0
+    }
+    finally {
+        $script:EnvValues = @{}
+        $script:Config = $keep
+        $script:Models = @()
+    }
+}
+
+Test-Case 'Indented JSON keeps the content' {
+    $value = @([ordered]@{ a = "x`"{[,:]}\"; b = @(); c = @{}; d = @(1, $null, -0.5) })
+    $text = Format-JsonText $value
+    Assert-Equal @(ConvertTo-Map (ConvertFrom-Json -InputObject $text)) $value
+    Assert-Equal @($text.Trim().Split([char]10)).Count 12
+}
+
+Test-Case 'Files named with @ are attached, except env and network files' {
+    [IO.File]::WriteAllText((Join-Path $workspace 'a b.txt'), 'x')
+    $text = 'See @plain.txt, (@"a b.txt") me@plain.txt @none.txt @.env.work @//s/x.txt'
+    $names = @(Get-MentionPath $text | ForEach-Object { [IO.Path]::GetFileName($_) })
+    Assert-Equal $names @('plain.txt', 'a b.txt')
+}
+
+Test-Case 'Command files become commands with arguments' {
+    $folder = Join-Path $workspace '.pstui/commands/git'
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $text = "---`r`ndescription: Review code`r`nargument-hint: <file>`r`n---`r`n"
+    $path = Join-Path $folder 'review.md'
+    [IO.File]::WriteAllText($path, $text + 'Read $ARGUMENTS.')
+    Update-CustomCommand
+    $command = $script:CustomCommands[0]
+    Assert-Equal @($command.Name, $command.Usage, $command.Help, $command.Body) `
+        @('git:review', '<file>', 'Review code', 'Read $ARGUMENTS.')
+    $script:CustomCommands = @()
+}
+
+Test-Case 'Accepted edits still ask for commands and special folders' {
+    function Show-Panel {
+        <#
+        .SYNOPSIS
+        Answers N, so that a request for approval is visible.
+        #>
+        return 'N'
+    }
+    $ask = {
+        param($name, $path)
+        $tool = $script:Tools | Where-Object { $_.Name -eq $name }
+        $full = if ($path) { Resolve-ToolPath $path } else { '' }
+        Request-ToolApproval $tool ([ordered]@{ content = ''; command = '' }) $full
+    }
+    try {
+        Assert-Equal (& $ask 'write_file' 'a.txt') 'no'
+        $script:UI.PermissionMode = 'acceptEdits'
+        Assert-Equal (& $ask 'write_file' 'a.txt') 'yes'
+        Assert-Equal (& $ask 'write_file' '.git/hooks/pre-commit') 'no'
+        Assert-Equal (& $ask 'write_file' '../a.txt') 'no'
+        Assert-Equal (& $ask 'run_shell_command' '') 'no'
+    }
+    finally { $script:UI.PermissionMode = 'default' }
+}
+
+Test-Case 'AGENTS.md of the working directory joins the system prompt' {
+    $path = Join-Path $workspace 'AGENTS.md'
+    [IO.File]::WriteAllText($path, "Use tabs.`n")
+    $session = New-Session
+    $session.system = 'Be brief.'
+    $expected = "Be brief.`n`nInstructions from ${path}:`n`nUse tabs."
+    Assert-Equal (Get-SystemText $session $false) $expected
+    $script:Config.loadAgents = $false
+    Assert-Equal (Get-SystemText $session $false) 'Be brief.'
+    $script:Config.loadAgents = $true
+    $null = [IO.Directory]::CreateDirectory((Join-Path $workspace '.git'))
+    $sub = Join-Path $workspace 'sub'
+    $null = [IO.Directory]::CreateDirectory($sub)
+    [IO.File]::WriteAllText((Join-Path $sub 'AGENTS.md'), 'Inner.')
+    $script:UI.Workspace = $sub
+    $files = Get-InstructionFile
+    $script:UI.Workspace = $workspace
+    Assert-Equal $files @($path, (Join-Path $sub 'AGENTS.md'))
+    [IO.File]::Delete($path)
+    [IO.Directory]::Delete($sub, $true)
+}
+
+Test-Case 'Base URLs are validated' {
+    Assert-Equal (ConvertTo-BaseUrl 'https://a.b/v1/chat/completions') 'https://a.b/v1'
+    Assert-Throw { ConvertTo-BaseUrl 'file:///c:/x' } 'valid'
+    Assert-Equal (Test-PlainHttp 'http://example.com/v1') $true
+    Assert-Equal (Test-PlainHttp 'http://localhost:11434/v1') $false
+}
+
+Test-Case 'Only workspace paths are trusted' {
+    Assert-Equal (Test-TrustedPath (Resolve-ToolPath 'sub/a.txt')) $true
+    Assert-Equal (Test-TrustedPath (Resolve-ToolPath '../ws2/a.txt')) $false
+    Assert-Equal (Test-TrustedPath $script:Paths.Log) $false
+    Assert-Equal (Test-TrustedPath (Get-SettingPath)) $false
+    Assert-Throw { Resolve-ToolPath '//server/share/a.txt' } 'Network paths'
+}
+
+Test-Case 'A path argument cannot make a command trusted' {
+    function Show-Panel {
+        <#
+        .SYNOPSIS
+        Answers N, so the call is declined if approval was requested.
+        #>
+        return 'N'
+    }
+    $call = [ordered]@{ function = [ordered]@{
+            name = 'run_shell_command'; arguments = '{"command":"exit 1","path":"."}'
+        }
+    }
+    Assert-Equal (Invoke-ToolCall $call).Text 'The user declined this call.'
+}
+
+Test-Case 'Edits need a unique match and keep line endings' {
+    $text = "one`r`ntwo`r`none`r`n"
+    Assert-Equal (Get-EditedText $text "two`none" "2`n1") "one`r`n2`r`n1`r`n"
+    Assert-Throw { Get-EditedText $text 'one' 'x' } 'more than once'
+    Assert-Throw { Get-EditedText $text 'three' 'x' } 'not found'
+}
+
+Test-Case 'A streamed reply is assembled from split bytes' {
+    $null = Invoke-TestChat @(New-StreamReply @(
+            "{`"choices`":[{`"delta`":{`"content`":`"$accent$wide `"}}]}"
+            '{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",' +
+            '"function":{"name":"f","arguments":"{\"a\""}}]}}]}'
+            '{"choices":[{"delta":{"tool_calls":[{"index":0,' +
+            '"function":{"arguments":":1}"}}]},"finish_reason":"tool_calls"}]}'
+            '{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}'
+        ))
+    $message = $script:Net.Message
+    Assert-Equal $script:Net.Error ''
+    Assert-Equal $message.content "$accent$wide "
+    Assert-Equal $message.tool_calls[0].function.arguments '{"a":1}'
+    Assert-Equal $message.usage.input 7
+}
+
+Test-Case 'Temporary errors are retried and rejected fields are adapted' {
+    $server = Invoke-TestChat @(
+        (New-ErrorReply '503 Busy' 'overloaded')
+        (New-ErrorReply '400 Bad' "Unsupported parameter: 'max_tokens'")
+        (New-StreamReply @('{"choices":[{"delta":{"content":"fine"}}]}'))
+    )
+    Assert-Equal $script:Net.Message.content 'fine'
+    $last = ConvertFrom-JsonMap $server.Requests[2]
+    Assert-Equal $last.max_completion_tokens 5
+}
+
+Test-Case 'Permanent errors are reported' {
+    $null = Invoke-TestChat @(New-ErrorReply '401 No' 'Incorrect API key')
+    Assert-Equal $script:Net.Error 'HTTP 401: Incorrect API key'
+}
+
+Test-Case 'Commands run in a child process with UTF-8 output' {
+    function Step-App {
+        <#
+        .SYNOPSIS
+        Replaces the tick that reads the keyboard, which a test cannot rely on.
+        #>
+        [Threading.Thread]::Sleep(20)
+    }
+    $text = Invoke-ChildPowerShell "Write-Output `"$accent $wide`"; exit 3" 60
+    Assert-Equal ($text -replace '\s+', ' ') "$accent $wide Exit code 3."
+    Assert-Equal (Invoke-ChildPowerShell 'Start-Sleep 30' 1) 'Timed out after 1s.'
+}
+
+if (-not [Console]::IsOutputRedirected -and -not [Console]::IsInputRedirected) {
+    Test-Case 'The console supports the interface' {
+        Assert-Environment
+        $null = [Console]::KeyAvailable
+    }
+}
+
+Complete-Test
