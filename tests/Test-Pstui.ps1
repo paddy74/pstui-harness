@@ -399,7 +399,8 @@ Test-Case 'The example models file is valid and models are found by name' {
 Test-Case 'Indented JSON keeps the content' {
     $value = @([ordered]@{ a = "x`"{[,:]}\"; b = @(); c = @{}; d = @(1, $null, -0.5) })
     $text = Format-JsonText $value
-    Assert-Equal @(ConvertTo-Map (ConvertFrom-Json -InputObject $text)) $value
+    $parsed = ConvertFrom-Json -InputObject $text
+    Assert-Equal @($parsed | ForEach-Object { ConvertTo-Map $_ }) $value
     Assert-Equal @($text.Trim().Split([char]10)).Count 12
 }
 
