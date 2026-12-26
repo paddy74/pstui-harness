@@ -155,7 +155,8 @@ function Invoke-Request {
         return "$line -> 401"
     }
     if ($line -match '^GET \S*/models') {
-        Write-JsonReply $Stream '200 OK' '{"data":[{"id":"mock-model"}]}'
+        Write-JsonReply $Stream '200 OK' ('{"data":[{"id":"mock-model"},' +
+            '{"id":"mock-sized","context_length":8000}]}')
     }
     elseif ($line -match '^POST \S*/chat/completions') {
         Write-ChatReply $Stream $request.Body

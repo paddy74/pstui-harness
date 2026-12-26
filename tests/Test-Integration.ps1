@@ -248,6 +248,7 @@ try {
         Wait-Screen 'mock-model'
         Send-Key 'Enter'
         Wait-Screen 'Custom / mock-model'
+        Wait-Screen 'reports no context size'
         Invoke-Check 'the key is not stored as text' {
             foreach ($file in Get-ChildItem $script:UserFolder -File) {
                 $text = [IO.File]::ReadAllText($file.FullName)
@@ -540,6 +541,27 @@ try {
         }
         Assert-Equal "$reply" 'I am id-haiku.'
         Assert-Equal (Get-LastSession).messages.Count 5
+    }
+
+    Test-Scenario 'An added model gets the context size that the provider reports' {
+        Send-Text '/model'
+        Send-Key 'Enter'
+        Wait-Screen 'Add a model of Custom'
+        Send-Text 'add custom'
+        Send-Key 'Enter'
+        Wait-Screen 'mock-sized'
+        Send-Text 'sized'
+        Send-Key 'Enter'
+        Wait-Screen 'Custom / mock-sized'
+        Invoke-Check 'the size is in the file and in use' {
+            $text = [IO.File]::ReadAllText((Get-ModelFilePath))
+            Assert-Equal $text.Contains('"contextWindow": 8000') $true
+            Assert-Equal (Get-Provider).max_input 8000
+            Assert-Equal $script:Session.messages.Count 0
+        }
+        Send-Text '/model mock-model'
+        Send-Key 'Enter'
+        Wait-Screen 'Custom / mock-model'
     }
 
     Test-Scenario 'A full context is compacted and the prompt or task continues' {

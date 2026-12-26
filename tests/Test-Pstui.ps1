@@ -207,6 +207,25 @@ Test-Case 'History sent to the API is always valid' {
     Assert-Equal @($sent[1].tool_calls[0].Keys) @('id', 'type', 'function')
 }
 
+Test-Case 'Context sizes are read from the model lists of providers' {
+    $read = {
+        param($json)
+        $entry = ConvertTo-ListedModel (ConvertFrom-Json -InputObject $json)
+        "$($entry['contextWindow']) $($entry['maxOutputTokens'])"
+    }
+    $top = '{"context_length":8000,"max_completion_tokens":2000}'
+    $openRouter = '{"id":"m","context_length":9000,"top_provider":' + $top + '}'
+    Assert-Equal (& $read $openRouter) '8000 2000'
+    $groq = '{"id":"m","context_window":8000,"max_completion_tokens":8000}'
+    Assert-Equal (& $read $groq) '8000 '
+    Assert-Equal (& $read '{"id":"m","max_context_length":8000}') '8000 '
+    Assert-Equal (& $read '{"id":"m","max_model_len":8000}') '8000 '
+    $anthropic = '{"id":"m","max_input_tokens":8000,"max_tokens":1000}'
+    Assert-Equal (& $read $anthropic) '8000 1000'
+    Assert-Equal (& $read '{"id":"m","max_input_tokens":0,"max_tokens":0}') ' '
+    Assert-Equal (& $read '{"id":"m","object":"model"}') ' '
+}
+
 Test-Case 'A chat counts as full at 90% of the input limit' {
     $keep = $script:Session
     $script:Session = New-Session
@@ -390,7 +409,7 @@ Test-Case 'A VS Code models file is loaded and its limits are applied' {
         $body = New-ChatBody $record (New-Session) $params '' $script:ToolDefinitions
         $fields = @('model', 'messages', 'stream', 'stream_options', 'top_k')
         Assert-Equal @($body.Keys) $fields
-        Add-ModelEntry $record 'new/one'
+        Add-ModelEntry $record ([ordered]@{ id = 'new/one'; name = 'new/one' })
         $file = Read-ModelFile $path
         Assert-Equal $file.Count 4
         Assert-Equal @($file[0].models[3].Keys) @('id', 'name', 'url', 'requestHeaders')

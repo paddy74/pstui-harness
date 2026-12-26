@@ -5223,14 +5223,14 @@ function Add-Provider {
     $url = (ConvertTo-BaseUrl $address) + '/chat/completions'
     if ($query) { $url += "?$query" }
     $record = ConvertTo-ModelRecord $group ([ordered]@{ id = '-'; url = $url })
-    $id = Read-ModelId $record
-    if (-not $id) {
+    $entry = Read-ModelEntry $record
+    if (-not $entry) {
         $script:Keys.Remove($record.key_cache)
         Set-Notice 'The provider was not added, because no model was selected.' 'warn'
         return
     }
     if ($values.key) { Save-ProviderKey $record.key_id $script:Keys[$record.key_cache] }
-    Add-ModelEntry $record $id
+    Add-ModelEntry $record $entry
 }
 
 function Add-ModelEntry {
@@ -5239,7 +5239,7 @@ function Add-ModelEntry {
     Adds a model to the provider of a record in the models file, and selects it.
     #>
     [OutputType([void])]
-    param([Collections.IDictionary]$Record, [string]$Id)
+    param([Collections.IDictionary]$Record, [Collections.IDictionary]$Entry)
     $path = Get-ModelFilePath
     $groups = @()
     if ([IO.File]::Exists($path)) { $groups = Read-ModelFile $path }
@@ -5250,17 +5250,23 @@ function Add-ModelEntry {
         $group = $Record.source.Group
         $groups = @($groups) + $group
     }
-    $entry = [ordered]@{ id = $Id; name = $Id }
     foreach ($field in 'url', 'requestHeaders') {
         $value = $Record.source.Entry[$field]
-        if ($value) { $entry[$field] = $value }
+        if ($value) { $Entry[$field] = $value }
     }
-    $group.models = @($group['models'] | Where-Object { $_ }) + $entry
+    $group.models = @($group['models'] | Where-Object { $_ }) + $Entry
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     Write-TextFile $path (Format-JsonText @($groups))
-    Write-AppLog 'model.added' "$($Record.group)/$Id"
+    $name = "$($Record.group)/$($Entry.id)"
+    Write-AppLog 'model.added' $name
     Update-ModelList
-    Switch-Model (Find-Model "$($Record.group)/$Id")
+    $added = Find-Model $name
+    Switch-Model $added
+    if ($added.max_input -le 0 -and $script:Config.autoCompactEnabled) {
+        Add-Note ("The provider reports no context size for $($Entry.id), so long " +
+            'chats are not compacted automatically. Set contextWindow in the models ' +
+            'file to change that.')
+    }
 }
 
 function Save-ProviderKey {
@@ -5295,8 +5301,40 @@ function Read-ProviderKey {
     return $true
 }
 
-function Get-ModelId {
-    [OutputType([string[]])]
+function ConvertTo-ListedModel {
+    <#
+    .SYNOPSIS
+    Converts a model of an endpoint's list to an entry for the models file.
+
+    .DESCRIPTION
+    The OpenAI schema has no field for the context size, so each provider uses its own.
+    Anthropic reports it as max_input_tokens.
+    #>
+    [OutputType([Collections.IDictionary])]
+    param([object]$Item)
+    $entry = [ordered]@{ id = [string]$Item.id; name = [string]$Item.id }
+    $top = $Item.top_provider
+    $window = @($top.context_length, $Item.context_length, $Item.context_window,
+        $Item.max_context_length, $Item.max_model_len, $Item.max_input_tokens |
+            Where-Object { ($_ -as [long]) -gt 0 })[0]
+    if (-not $window) { return $entry }
+    $entry.contextWindow = [long]$window
+    $output = @($top.max_completion_tokens, $Item.max_completion_tokens
+        if ($Item.max_input_tokens) { $Item.max_tokens }) |
+        Where-Object { ($_ -as [long]) -gt 0 } | Select-Object -First 1
+    # Some models may fill the whole window with output, which would leave no input.
+    if ($output -and 2 * [long]$output -le $window) {
+        $entry.maxOutputTokens = [long]$output
+    }
+    return $entry
+}
+
+function Get-ListedModel {
+    <#
+    .SYNOPSIS
+    Reads the model list of an endpoint: entries for the models file by model id.
+    #>
+    [OutputType([Collections.IDictionary])]
     param([Collections.IDictionary]$Provider)
     $request = New-ApiRequest $Provider 'GET' '/models' ''
     $response = Wait-AppTask (Get-HttpClient).SendAsync($request) 'Loading models'
@@ -5313,33 +5351,41 @@ function Get-ModelId {
     $entries = $parsed
     if ($parsed.data) { $entries = $parsed.data }
     elseif ($parsed.models) { $entries = $parsed.models }
-    $names = @($entries | ForEach-Object { $_.id } | Where-Object { $_ })
-    return , [string[]]@($names | Sort-Object -Unique)
+    $models = [ordered]@{}
+    foreach ($item in @($entries | Where-Object { $_.id } | Sort-Object id)) {
+        $models[[string]$item.id] = ConvertTo-ListedModel $item
+    }
+    return $models
 }
 
-function Read-ModelId {
+function Read-ModelEntry {
     <#
     .SYNOPSIS
-    Asks for a model id, from the list of the endpoint or typed.
+    Asks for a model, from the list of the endpoint or by a typed id.
     #>
-    [OutputType([string])]
+    [OutputType([Collections.IDictionary])]
     param([Collections.IDictionary]$Provider)
-    $names = @()
-    try { $names = Get-ModelId $Provider }
+    $models = [ordered]@{}
+    try { $models = Get-ListedModel $Provider }
     catch {
         Write-AppLog 'models.failed' (Get-ExceptionText $_.Exception)
         Set-Notice "Model list: $(Get-ExceptionText $_.Exception)" 'warn'
     }
-    if ($names.Count -eq 0) {
-        return ([string](Read-InputLine 'Model' 'Model id' '')).Trim()
+    if ($models.Count -eq 0) {
+        $id = ([string](Read-InputLine 'Model' 'Model id' '')).Trim()
     }
-    $items = ConvertTo-PickerItem $names
-    $footer = 'Type to filter  Enter select  Tab use the typed text  Esc close'
-    $title = "Models: $($Provider.group)"
-    $choice = Show-Picker $title $items $footer @{ Tab = 'typed' }
-    if (-not $choice) { return '' }
-    if ($choice.Action -ne 'typed' -and $choice.Item) { return $choice.Item.Value }
-    return $choice.Filter.Trim()
+    else {
+        $items = ConvertTo-PickerItem @($models.Keys)
+        $footer = 'Type to filter  Enter select  Tab use the typed text  Esc close'
+        $title = "Models: $($Provider.group)"
+        $choice = Show-Picker $title $items $footer @{ Tab = 'typed' }
+        if (-not $choice) { return $null }
+        $id = $choice.Filter.Trim()
+        if ($choice.Action -ne 'typed' -and $choice.Item) { $id = $choice.Item.Value }
+    }
+    if (-not $id) { return $null }
+    if ($models.Contains($id)) { return $models[$id] }
+    return [ordered]@{ id = $id; name = $id }
 }
 
 function Switch-Model {
@@ -5458,10 +5504,10 @@ function Select-Model {
         if ($value -is [string] -and $value -eq 'edit') { Edit-ModelFile; continue }
         if ($value -is [string]) { Add-Provider; return }
         if (-not $choice.Item.Browse) { Switch-Model $value; return }
-        $id = Read-ModelId $value
-        if (-not $id) { return }
-        $known = Find-Model "$($value.group)/$id"
-        if ($known) { Switch-Model $known } else { Add-ModelEntry $value $id }
+        $entry = Read-ModelEntry $value
+        if (-not $entry) { return }
+        $known = Find-Model "$($value.group)/$($entry.id)"
+        if ($known) { Switch-Model $known } else { Add-ModelEntry $value $entry }
         return
     }
 }

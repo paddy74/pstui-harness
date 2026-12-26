@@ -234,6 +234,10 @@ pstui does this by itself before a request that would use 90% of the model's inp
 also between tool calls, and then continues with your prompt or the task. This needs
 `maxInputTokens` or `contextWindow` in the models file. It does not apply to `-p`.
 
+`/connect` and `/model` save `contextWindow` when the provider's model list reports it, as
+OpenRouter, Groq, Mistral, Anthropic and vLLM do. Otherwise pstui tells you to set it
+yourself. For a local server, check that the value matches the size the model runs with.
+
 ## Files in prompts
 
 `@path` adds a text file or image to the prompt, and `@"path with spaces"` does the same.
