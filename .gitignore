@@ -1,0 +1,9 @@
+# Chats, attachments and logs
+data/
+
+# API keys
+.env*
+
+# Windows
+Thumbs.db
+desktop.ini
