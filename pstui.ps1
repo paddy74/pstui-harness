@@ -83,6 +83,8 @@ $script:RefreshDelay = 30 # Milliseconds between screen updates of a streaming r
 $script:MaxImageBytes = 20MB
 $script:MaxTextBytes = 1MB
 $script:MaxToolOutput = 30000
+$script:ImageSize = 6000 # Characters that an image counts for in token estimates
+$script:CompactAt = 0.9 # Part of maxInputTokens at which a chat is compacted
 $script:ImageTypes = @{
     '.png' = 'image/png'; '.jpg' = 'image/jpeg'; '.jpeg' = 'image/jpeg'
     '.gif' = 'image/gif'; '.webp' = 'image/webp'
@@ -94,6 +96,7 @@ $script:Efforts = @(
 $script:SettingTypes = [ordered]@{
     model = 'text'; modelsFile = 'text'; systemPrompt = 'text'; theme = 'text'
     verbose = 'flag'; toolsEnabled = 'flag'; loadAgents = 'flag'
+    autoCompactEnabled = 'flag'
     maxTurns = 'count'; responseTimeout = 'count'
 }
 
@@ -506,6 +509,7 @@ function Get-DefaultConfig {
         verbose = $false
         toolsEnabled = $false
         loadAgents = $true
+        autoCompactEnabled = $true
         maxTurns = 25
         responseTimeout = 300
         params = [ordered]@{
@@ -3280,6 +3284,7 @@ function New-UiState {
         Burst = 0; Slept = $true; IdleTicks = 0; QuitAt = [DateTime]::MinValue
         Pushback = [Collections.Generic.Queue[object]]::new()
         Attachments = [Collections.Generic.List[object]]::new()
+        Compaction = $null
         PendingTools = $null; ToolRounds = 0; PermissionMode = 'default'
         EscapeAt = [DateTime]::MinValue
         Workspace = $script:StartFolder
@@ -3488,6 +3493,7 @@ function Get-ActivityText {
         return "$spinner Attempt $count in $([Math]::Max(0, $left))s: $($net.Status)"
     }
     $verb = if ($net.FirstAt) { 'Responding' } else { 'Waiting for the model' }
+    if ($net.Purpose -eq 'compact') { $verb = 'Compacting the chat' }
     return "$spinner $verb ${seconds}s, Esc stops"
 }
 
@@ -4709,9 +4715,9 @@ function Limit-ToolOutput {
     Cuts the middle out of output that is too long for the model.
     #>
     [OutputType([string])]
-    param([string]$Text)
-    if ($Text.Length -le $script:MaxToolOutput) { return $Text }
-    $half = [int]($script:MaxToolOutput / 2)
+    param([string]$Text, [int]$Size = $script:MaxToolOutput)
+    if ($Text.Length -le $Size) { return $Text }
+    $half = [int]($Size / 2)
     return $Text.Substring(0, $half) +
     "`n.. $($Text.Length - 2 * $half) characters omitted ..`n" +
     $Text.Substring($Text.Length - $half)
@@ -4807,17 +4813,21 @@ function Get-SystemText {
 }
 
 function Request-Reply {
+    <#
+    .SYNOPSIS
+    Sends the chat to the model. Compacts it first if the context is almost full.
+    #>
     [OutputType([void])]
-    param([string]$Purpose = 'chat')
+    param([switch]$Compacted)
+    if (-not $Compacted -and (Test-ContextFull)) { Start-Compaction -Resume; return }
     $provider = Get-Provider
-    $withTools = ([bool]$script:Config.toolsEnabled -and $Purpose -eq 'chat' -and
-        -not $provider['no_tools'])
+    $withTools = ([bool]$script:Config.toolsEnabled -and -not $provider['no_tools'])
     $tools = if ($withTools) { $script:ToolDefinitions } else { $null }
     $system = Get-SystemText $script:Session $withTools
     $script:UI.Live = $null
     $script:UI.Follow = $true
     $script:UI.Notice = ''
-    Start-ChatRequest $provider $script:Session $system $tools $Purpose
+    Start-ChatRequest $provider $script:Session $system $tools
 }
 
 function Test-Ready {
@@ -5018,6 +5028,86 @@ function Assert-Idle {
     }
 }
 
+function Get-ContextSize {
+    <#
+    .SYNOPSIS
+    Estimates the input tokens of the next request: the usage of the last reply, plus
+    one token for every four characters that were added since.
+    #>
+    [OutputType([long])]
+    param()
+    $characters = 0
+    $messages = $script:Session.messages
+    for ($i = $messages.Count - 1; $i -ge 0; $i--) {
+        $message = $messages[$i]
+        $usage = $message['usage']
+        if ($usage) {
+            return [long]($usage.input + $usage.output + $characters / 4)
+        }
+        if ($message.role -eq 'note') { continue }
+        $characters += (ConvertTo-ApiContent $message $true).Length
+        foreach ($item in @($message['attachments'])) {
+            if ($item -and $item.kind -ne 'text') { $characters += $script:ImageSize }
+        }
+        foreach ($call in @($message['tool_calls'])) {
+            if ($call) { $characters += ([string]$call.function.arguments).Length }
+        }
+    }
+    return [long]($characters / 4)
+}
+
+function Test-ContextFull {
+    [OutputType([bool])]
+    param()
+    $limit = [long](Get-Provider).max_input
+    if (-not $script:Config.autoCompactEnabled -or $limit -le 0) { return $false }
+    # Without a reply there is only one prompt, which a summary cannot shorten.
+    if ((Get-LastIndex 'assistant') -lt 0) { return $false }
+    return ((Get-ContextSize) -ge $script:CompactAt * $limit)
+}
+
+function Start-Compaction {
+    <#
+    .SYNOPSIS
+    Asks the model for a summary of the chat.
+
+    .DESCRIPTION
+    With Resume, the new chat continues at once: with the last prompt if it has no reply
+    yet, otherwise with the task that the tools are working on.
+    #>
+    [OutputType([void])]
+    param([string]$Focus, [switch]$Resume)
+    if (-not (Test-Ready)) { return }
+    if ((Get-LastIndex 'assistant') -lt 0) { throw 'There is nothing to compact yet.' }
+    $text = 'Summarize this conversation so that it can continue without the ' +
+    'original messages. Keep goals, decisions, constraints, names, file paths, ' +
+    'code that is still needed, finished and open steps, and open questions. ' +
+    'Write only the summary.'
+    if ($Focus) { $text += " Focus on this: $Focus" }
+    $messages = [Collections.Generic.List[object]]::new($script:Session.messages)
+    $prompt = $null
+    if ($Resume -and $messages[$messages.Count - 1].role -eq 'user') {
+        $prompt = $messages[$messages.Count - 1]
+        $messages.RemoveAt($messages.Count - 1)
+    }
+    $provider = Get-Provider
+    if ($provider.max_input -and (Get-ContextSize) -gt $provider.max_input) {
+        # New tool results alone can exceed the limit, and then so would this request.
+        for ($i = (Get-LastIndex 'assistant') + 1; $i -lt $messages.Count; $i++) {
+            if ($messages[$i].role -ne 'tool') { continue }
+            $messages[$i] = Copy-Map $messages[$i]
+            $messages[$i].content = Limit-ToolOutput $messages[$i].content 2000
+        }
+    }
+    $messages.Add((New-Message 'user' $text))
+    $script:UI.Compaction = @{ Resume = [bool]$Resume; Prompt = $prompt }
+    $script:UI.Live = $null
+    $script:UI.Follow = $true
+    $script:UI.Notice = ''
+    $system = Get-SystemText $script:Session $false
+    Start-ChatRequest $provider @{ messages = $messages } $system $null 'compact'
+}
+
 function Complete-Compaction {
     <#
     .SYNOPSIS
@@ -5026,19 +5116,26 @@ function Complete-Compaction {
     [OutputType([void])]
     param()
     $net = $script:Net
-    $script:Session.messages.RemoveAt((Get-LastIndex 'user'))
+    $resume = $script:UI.Compaction.Resume
+    $prompt = $script:UI.Compaction.Prompt
     if ($net.Error -or $net.Stopped -or -not $net.Message) {
         Add-Note "The chat was not compacted. $($net.Error)" 'error'
         return
     }
     $next = New-Session
     $next.system = $script:Session.system
-    $next.title = "$($script:Session.title) (compacted)"
+    $title = $script:Session.title -replace ' \(compacted\)$', ''
+    $next.title = "$title (compacted)"
     $text = "Summary of our earlier conversation:`n`n$($net.Message.content)"
+    if ($resume -and -not $prompt) { $text += "`n`nContinue the task from here." }
     $next.messages.Add((New-Message 'user' $text))
+    if ($prompt) { $next.messages.Add($prompt) }
     Open-Session $next
     Save-Session
-    Set-Notice 'Compacted into a new chat. The original is still in /resume.' 'ok'
+    $done = 'Compacted into a new chat. The original is still in /resume.'
+    if (-not $resume) { Set-Notice $done 'ok'; return }
+    Add-Note "The context was almost full. $done"
+    Request-Reply -Compacted
 }
 
 #endregion
@@ -5978,20 +6075,6 @@ If AGENTS.md exists, improve it with small edits and keep what is still correct.
     $text = $text.Replace("`r`n", "`n")
     if ($Focus) { $text += "`n`nAlso consider: $Focus" }
     Send-Prompt $text
-}
-
-function Start-Compaction {
-    [OutputType([void])]
-    param([string]$Focus)
-    if (-not (Test-Ready)) { return }
-    if ((Get-LastIndex 'assistant') -lt 0) { throw 'There is nothing to compact yet.' }
-    $text = 'Summarize this conversation so that it can continue without the ' +
-    'original messages. Keep goals, decisions, constraints, names, file paths, ' +
-    'code that is still needed and open questions. Write only the summary.'
-    if ($Focus) { $text += " Focus on this: $Focus" }
-    $script:Session.messages.Add((New-Message 'user' $text))
-    $script:UI.Rebuild = $true
-    Request-Reply 'compact'
 }
 
 function Open-Editor {

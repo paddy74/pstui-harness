@@ -79,7 +79,8 @@ its entries there.
 | `requestHeaders` | Extra headers. `${apiKey}` is replaced by the key |
 | `modelOptions` | Fields added to every request, for example `temperature` |
 | `supportsReasoningEffort` | Reasoning efforts that may be sent |
-| `maxInputTokens`, `contextWindow` | Shown next to the token count |
+| `maxInputTokens` | Input limit of the model. Shown next to the token count, and used for automatic compaction |
+| `contextWindow`, `maxOutputTokens` | Without `maxInputTokens`, the input limit is `contextWindow` minus `maxOutputTokens` |
 
 Other properties are ignored.
 
@@ -131,6 +132,7 @@ the next start. `/status` lists the files that are loaded.
 | `verbose` | `false` | Show reasoning and full tool output |
 | `toolsEnabled` | `false` | Local tools |
 | `loadAgents` | `true` | Load `AGENTS.md` |
+| `autoCompactEnabled` | `true` | Compact long chats automatically |
 | `maxTurns` | 25 | Tool rounds for one prompt before pstui asks to continue |
 | `responseTimeout` | 300 | Seconds without data before a request fails |
 
@@ -222,6 +224,15 @@ Searches skip `.env*` files and the file given with `-EnvFile`.
 The working directory is the folder that pstui was started from. `/cd <path>` changes it.
 File content that a tool reads is sent to the provider. Commands run with your own
 permissions and are not sandboxed.
+
+## Long chats
+
+`/compact` asks the model for a summary and continues in a new chat that starts with it. The
+original chat stays in `/resume`. `/compact <focus>` tells the model what to keep.
+
+pstui does this by itself before a request that would use 90% of the model's input limit,
+also between tool calls, and then continues with your prompt or the task. This needs
+`maxInputTokens` or `contextWindow` in the models file. It does not apply to `-p`.
 
 ## Files in prompts
 

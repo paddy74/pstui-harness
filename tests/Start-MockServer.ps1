@@ -128,6 +128,7 @@ function Write-ChatReply {
     else {
         $text = $reply
         if ($last.role -eq 'tool') { $text = 'The command result arrived.' }
+        elseif ($prompt -match 'Summarize this') { $text = 'They said hello.' }
         elseif ($prompt -match 'which model') { $text = "I am $($request.model)." }
         elseif ($wantsPing) { $text = 'Tools are off. Use /tools and try again.' }
         # Splitting between words keeps surrogate pairs together.

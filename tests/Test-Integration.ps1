@@ -283,15 +283,18 @@ try {
         [ordered]@{ id = $id; name = $name; url = $script:Url }
     }
     $groups = Read-ModelFile $modelFile
+    $small = & $entry 'id-small' 'Small'
+    $small.maxInputTokens = 160
     $groups = $groups + @(
-            [ordered]@{ name = 'First'; vendor = 'customendpoint'
-                apiKey = '${env:PSTUI_IT_KEY}'
-                models = @(
-                    (& $entry 'id-haiku' 'Haiku'), (& $entry 'id-sonnet' 'Sonnet')
-                )
-            }
-            [ordered]@{ name = 'Second'; vendor = 'customendpoint'
-                apiKey = '${input:second}'; models = @(, (& $entry 'id-neon' 'Neon')) }
+        [ordered]@{ name = 'First'; vendor = 'customendpoint'
+            apiKey = '${env:PSTUI_IT_KEY}'
+            models = @(
+                (& $entry 'id-haiku' 'Haiku'), (& $entry 'id-sonnet' 'Sonnet')
+                $small
+            )
+        }
+        [ordered]@{ name = 'Second'; vendor = 'customendpoint'
+            apiKey = '${input:second}'; models = @(, (& $entry 'id-neon' 'Neon')) }
     )
     Write-TextFile $modelFile (Format-JsonText $groups)
     $env:PSTUI_IT_KEY = 'test-key'
@@ -537,6 +540,52 @@ try {
         }
         Assert-Equal "$reply" 'I am id-haiku.'
         Assert-Equal (Get-LastSession).messages.Count 5
+    }
+
+    Test-Scenario 'A full context is compacted and the prompt or task continues' {
+        Invoke-Check 'tools are on' { $script:Config.toolsEnabled = $true }
+        Send-Text '/model small'
+        Send-Key 'Enter'
+        Wait-Screen 'First / Small'
+        Send-Text 'hello'
+        Send-Key 'Enter'
+        Wait-Screen 'in 100/160'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Send-Text 'which model?'
+        Send-Key 'Enter'
+        Wait-Screen 'The context was almost full'
+        Wait-Screen 'I am id-small'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Invoke-Check 'the summary and the prompt are in a new chat' {
+            $messages = @($script:Session.messages |
+                    Where-Object { $_.role -ne 'note' })
+            Assert-Equal $messages.Count 3
+            Assert-Equal $messages[0].content.EndsWith('They said hello.') $true
+            Assert-Equal $messages[1].content 'which model?'
+        }
+        Send-Text '/clear'
+        Send-Key 'Enter'
+        Wait-Screen 'New chat'
+        Send-Text '/init'
+        Send-Key 'Enter'
+        Wait-Screen 'Allow write_file'
+        Wait-Time 800
+        Send-Key 'Y'
+        Wait-Screen 'The context was almost full'
+        Wait-Screen 'in 100/160'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Invoke-Check 'the task continues from the summary' {
+            $messages = @($script:Session.messages |
+                    Where-Object { $_.role -ne 'note' })
+            Assert-Equal $messages.Count 2
+            $summary = $messages[0].content
+            Assert-Equal $summary.EndsWith('Continue the task from here.') $true
+            [IO.File]::Delete((Join-Path $script:StartFolder 'AGENTS.md'))
+            $script:Config.toolsEnabled = $false
+        }
+        Send-Text '/model mock-model'
+        Send-Key 'Enter'
+        Wait-Screen 'Custom / mock-model'
     }
 
     if ($script:OnWindows -and $PSVersionTable.PSVersion.Major -eq 5) {

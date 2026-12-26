@@ -207,6 +207,36 @@ Test-Case 'History sent to the API is always valid' {
     Assert-Equal @($sent[1].tool_calls[0].Keys) @('id', 'type', 'function')
 }
 
+Test-Case 'A chat counts as full at 90% of the input limit' {
+    $keep = $script:Session
+    $script:Session = New-Session
+    $script:Models = @(ConvertTo-ModelRecord @{ name = 'P' } @{
+            id = 'm'; url = 'https://a.b/v1'
+            contextWindow = 1200; maxOutputTokens = 200
+        })
+    $script:Config.model = 'P/m'
+    try {
+        $messages = $script:Session.messages
+        $messages.Add((New-Message 'user' ('x' * 8000)))
+        Assert-Equal @((Get-ContextSize), (Test-ContextFull)) @(2000, $false)
+        $reply = New-Message 'assistant' 'ok'
+        $reply.usage = @{ input = 700; output = 100 }
+        $messages.Add($reply)
+        $messages.Add((New-Message 'user' ('x' * 396)))
+        Assert-Equal @((Get-ContextSize), (Test-ContextFull)) @(899, $false)
+        $messages.Add((New-Message 'user' ('x' * 4)))
+        Assert-Equal (Test-ContextFull) $true
+        $script:Config.autoCompactEnabled = $false
+        Assert-Equal (Test-ContextFull) $false
+    }
+    finally {
+        $script:Session = $keep
+        $script:Models = @()
+        $script:Config.model = ''
+        $script:Config.autoCompactEnabled = $true
+    }
+}
+
 Test-Case 'A saved chat loads unchanged' {
     $session = New-Session
     $session.title = "T $accent"
