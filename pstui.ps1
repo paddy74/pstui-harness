@@ -5223,14 +5223,14 @@ function Add-Provider {
     $url = (ConvertTo-BaseUrl $address) + '/chat/completions'
     if ($query) { $url += "?$query" }
     $record = ConvertTo-ModelRecord $group ([ordered]@{ id = '-'; url = $url })
-    $entry = Read-ModelEntry $record
-    if (-not $entry) {
+    $listed = Read-ModelEntry $record
+    if (-not $listed) {
         $script:Keys.Remove($record.key_cache)
         Set-Notice 'The provider was not added, because no model was selected.' 'warn'
         return
     }
     if ($values.key) { Save-ProviderKey $record.key_id $script:Keys[$record.key_cache] }
-    Add-ModelEntry $record $entry
+    Add-ModelEntry $record $listed.Entry $listed.Note
 }
 
 function Add-ModelEntry {
@@ -5239,7 +5239,11 @@ function Add-ModelEntry {
     Adds a model to the provider of a record in the models file, and selects it.
     #>
     [OutputType([void])]
-    param([Collections.IDictionary]$Record, [Collections.IDictionary]$Entry)
+    param(
+        [Collections.IDictionary]$Record,
+        [Collections.IDictionary]$Entry,
+        [string]$Note
+    )
     $path = Get-ModelFilePath
     $groups = @()
     if ([IO.File]::Exists($path)) { $groups = Read-ModelFile $path }
@@ -5262,6 +5266,7 @@ function Add-ModelEntry {
     Update-ModelList
     $added = Find-Model $name
     Switch-Model $added
+    if ($Note) { Add-Note $Note }
     if ($added.max_input -le 0 -and $script:Config.autoCompactEnabled) {
         Add-Note ("The provider reports no context size for $($Entry.id), so long " +
             'chats are not compacted automatically. Set contextWindow in the models ' +
@@ -5304,29 +5309,33 @@ function Read-ProviderKey {
 function ConvertTo-ListedModel {
     <#
     .SYNOPSIS
-    Converts a model of an endpoint's list to an entry for the models file.
+    Converts a model of an endpoint's list to an entry for the models file, and a note
+    for the user if a value was left out.
 
     .DESCRIPTION
     The OpenAI schema has no field for the context size, so each provider uses its own.
-    Anthropic reports it as max_input_tokens.
     #>
     [OutputType([Collections.IDictionary])]
     param([object]$Item)
     $entry = [ordered]@{ id = [string]$Item.id; name = [string]$Item.id }
+    $listed = @{ Entry = $entry; Note = '' }
     $top = $Item.top_provider
     $window = @($top.context_length, $Item.context_length, $Item.context_window,
         $Item.max_context_length, $Item.max_model_len, $Item.max_input_tokens |
             Where-Object { ($_ -as [long]) -gt 0 })[0]
-    if (-not $window) { return $entry }
+    if (-not $window) { return $listed }
     $entry.contextWindow = [long]$window
     $output = @($top.max_completion_tokens, $Item.max_completion_tokens
         if ($Item.max_input_tokens) { $Item.max_tokens }) |
         Where-Object { ($_ -as [long]) -gt 0 } | Select-Object -First 1
     # Some models may fill the whole window with output, which would leave no input.
-    if ($output -and 2 * [long]$output -le $window) {
-        $entry.maxOutputTokens = [long]$output
+    if ($output -and 2 * [long]$output -gt $window) {
+        $listed.Note = 'The reported output limit was not saved, because it is more ' +
+        'than half of the context window. To reserve space for replies, set ' +
+        'maxOutputTokens in the models file.'
     }
-    return $entry
+    elseif ($output) { $entry.maxOutputTokens = [long]$output }
+    return $listed
 }
 
 function Get-ListedModel {
@@ -5385,7 +5394,7 @@ function Read-ModelEntry {
     }
     if (-not $id) { return $null }
     if ($models.Contains($id)) { return $models[$id] }
-    return [ordered]@{ id = $id; name = $id }
+    return @{ Entry = [ordered]@{ id = $id; name = $id }; Note = '' }
 }
 
 function Switch-Model {
@@ -5504,10 +5513,11 @@ function Select-Model {
         if ($value -is [string] -and $value -eq 'edit') { Edit-ModelFile; continue }
         if ($value -is [string]) { Add-Provider; return }
         if (-not $choice.Item.Browse) { Switch-Model $value; return }
-        $entry = Read-ModelEntry $value
-        if (-not $entry) { return }
-        $known = Find-Model "$($value.group)/$($entry.id)"
-        if ($known) { Switch-Model $known } else { Add-ModelEntry $value $entry }
+        $listed = Read-ModelEntry $value
+        if (-not $listed) { return }
+        $known = Find-Model "$($value.group)/$($listed.Entry.id)"
+        if ($known) { Switch-Model $known }
+        else { Add-ModelEntry $value $listed.Entry $listed.Note }
         return
     }
 }

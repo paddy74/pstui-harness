@@ -210,14 +210,15 @@ Test-Case 'History sent to the API is always valid' {
 Test-Case 'Context sizes are read from the model lists of providers' {
     $read = {
         param($json)
-        $entry = ConvertTo-ListedModel (ConvertFrom-Json -InputObject $json)
-        "$($entry['contextWindow']) $($entry['maxOutputTokens'])"
+        $listed = ConvertTo-ListedModel (ConvertFrom-Json -InputObject $json)
+        $entry = $listed.Entry
+        "$($entry['contextWindow']) $($entry['maxOutputTokens'])$($listed.Note)"
     }
     $top = '{"context_length":8000,"max_completion_tokens":2000}'
     $openRouter = '{"id":"m","context_length":9000,"top_provider":' + $top + '}'
     Assert-Equal (& $read $openRouter) '8000 2000'
     $groq = '{"id":"m","context_window":8000,"max_completion_tokens":8000}'
-    Assert-Equal (& $read $groq) '8000 '
+    Assert-Equal ((& $read $groq) -match '^8000 The reported output limit') $true
     Assert-Equal (& $read '{"id":"m","max_context_length":8000}') '8000 '
     Assert-Equal (& $read '{"id":"m","max_model_len":8000}') '8000 '
     $anthropic = '{"id":"m","max_input_tokens":8000,"max_tokens":1000}'
