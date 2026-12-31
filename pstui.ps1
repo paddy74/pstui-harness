@@ -4263,7 +4263,8 @@ $script:Tools = @(
             @('case_sensitive', 'boolean', $false, 'Defaults to false.'))
         Run = {
             param($Arguments)
-            $exact = [bool]$Arguments['case_sensitive']
+            # Some models send the text "false", which is true as a boolean.
+            $exact = "$($Arguments['case_sensitive'])" -eq 'true'
             Find-File $Arguments.pattern $Arguments.dir_path $exact
         }
     }
@@ -4677,9 +4678,10 @@ function ConvertTo-GlobRegex {
         elseif ($part -eq '**') { $text = '.*' }
         elseif ($part[0] -eq '*') { $text = '[^/]*' }
         elseif ($part -eq '?') { $text = '[^/]' }
-        elseif ($part -match '^\[(!?)(.+)\]$') {
+        elseif ($part -match '^\[([!^]?)(.+)\]$') {
             $not = if ($Matches[1]) { '^' } else { '' }
-            $text = "[$not$($Matches[2])]"
+            # Names such as [id].tsx are common, so the text itself matches too.
+            $text = "(?:(?!/)[$not$($Matches[2])]|$text)"
         }
         elseif ($part -eq '{') { $depth++; $text = '(?:' }
         elseif ($part -eq '}' -and $depth -gt 0) { $depth--; $text = ')' }
@@ -4687,7 +4689,7 @@ function ConvertTo-GlobRegex {
         [void]$builder.Append($text)
     }
     if ($depth -gt 0) { throw "The pattern has an unclosed brace: $Pattern" }
-    $options = if ($CaseSensitive) { 'CultureInvariant' } else { 'IgnoreCase' }
+    $options = if ($CaseSensitive) { 'None' } else { 'IgnoreCase, CultureInvariant' }
     return [regex]::new("$builder\z", $options, [TimeSpan]::FromSeconds(2))
 }
 
@@ -4699,11 +4701,6 @@ function Find-File {
     [OutputType([string])]
     param([string]$Pattern, [string]$Path, [bool]$CaseSensitive)
     $regex = ConvertTo-GlobRegex $Pattern $CaseSensitive
-    # A name such as [id].tsx is a valid pattern, but means the file if that exists.
-    if ([IO.File]::Exists("$Path/$Pattern")) {
-        $name = $Pattern.Replace('\', '/') -replace '^(\./)+', ''
-        $regex = [regex]::new('\A' + [regex]::Escape($name) + '\z', 'IgnoreCase')
-    }
     $notes = [Collections.Generic.List[string]]::new()
     $files = [Collections.Generic.List[IO.FileInfo]]::new()
     Invoke-FileWalk $Path $notes {

@@ -320,6 +320,8 @@ Test-Case 'Glob patterns match paths' {
     Assert-Equal (& $match 'src\**' $names) ($names[1..3] -join ' ')
     Assert-Equal (& $match '**/[!a].{ps1,psm1}' $names) 'src/B.ps1 src/x/c.psm1'
     Assert-Equal (& $match './src/?.ps1' $names) 'src/B.ps1'
+    Assert-Equal (& $match 'src[!b]B.ps1' $names) ''
+    Assert-Equal (& $match '**/[id].ts' $names) 'src/[id].ts'
     Assert-Throw { ConvertTo-GlobRegex '*.{a' $false } 'unclosed brace'
 }
 
