@@ -4917,7 +4917,7 @@ function Request-ToolApproval {
     $trusted = ($Path -and (Test-TrustedPath $Path))
     # Git runs hooks from its folder, so a change there is as powerful as a command.
     $editable = ($trusted -and $Tool.Changes -and
-        $Path -notmatch '[\\/]\.(git|pstui|vscode)([\\/]|$)')
+        $Path -notmatch '[\\/]\.(git|pstui|agents|vscode)([\\/]|$)')
     $readable = ($trusted -or ($Path -and (Test-SkillPath $Path)))
     if ($readable -and -not $Tool.Changes) { return 'yes' }
     if ($editable -and $script:UI.PermissionMode -eq 'acceptEdits') { return 'yes' }

@@ -650,6 +650,7 @@ Test-Case 'Accepted edits still ask for commands and special folders' {
         $script:UI.PermissionMode = 'acceptEdits'
         Assert-Equal (& $ask 'write_file' 'a.txt') 'yes'
         Assert-Equal (& $ask 'write_file' '.git/hooks/pre-commit') 'no'
+        Assert-Equal (& $ask 'write_file' '.agents/skills/a/SKILL.md') 'no'
         Assert-Equal (& $ask 'write_file' '../a.txt') 'no'
         Assert-Equal (& $ask 'run_shell_command' '') 'no'
     }

@@ -243,7 +243,7 @@ cannot forward the key to another host.
 |---|---|---|---|
 | List, find, read or search files in the working directory | Allowed | Allowed | Allowed |
 | Write or edit in the working directory | Asks | Allowed | No |
-| Change files in `.git`, `.pstui` or `.vscode` | Asks | Asks | No |
+| Change files in `.git`, `.pstui`, `.agents` or `.vscode` | Asks | Asks | No |
 | Read a path outside the working directory, any link, or any `.env*` file | Asks | Asks | Asks |
 | Change a path outside the working directory, any link, or any `.env*` file | Asks | Asks | No |
 | Run a PowerShell command | Asks | Asks | No |
