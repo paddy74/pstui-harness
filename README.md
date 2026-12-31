@@ -210,7 +210,7 @@ cannot forward the key to another host.
 
 | Action | `default` | `acceptEdits` |
 |---|---|---|
-| List, read or search in the working directory | Allowed | Allowed |
+| List, find, read or search files in the working directory | Allowed | Allowed |
 | Write or edit in the working directory | Asks | Allowed |
 | Change files in `.git`, `.pstui` or `.vscode` | Asks | Asks |
 | Any path outside the working directory, any link, and any `.env*` file | Asks | Asks |
@@ -219,7 +219,8 @@ cannot forward the key to another host.
 Shift+Tab or `/permissions` switches the mode. It returns to `default` on exit and after
 `/cd`.
 
-Searches skip `.env*` files and the file given with `-EnvFile`.
+Searches skip `.env*` files, the file given with `-EnvFile`, links, and folders such as
+`node_modules`, `bin` and `obj`.
 
 The working directory is the folder that pstui was started from. `/cd <path>` changes it.
 File content that a tool reads is sent to the provider. Commands run with your own

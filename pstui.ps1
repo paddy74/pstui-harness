@@ -2913,7 +2913,7 @@ function Get-CallSummary {
     $detail = [string]$Call.function.arguments
     try {
         $arguments = ConvertFrom-JsonMap $detail
-        foreach ($name in 'command', 'file_path', 'dir_path', 'pattern') {
+        foreach ($name in 'command', 'file_path', 'pattern', 'dir_path') {
             if ($arguments[$name]) { $detail = [string]$arguments[$name]; break }
         }
     }
@@ -4225,6 +4225,20 @@ $script:Tools = @(
         }
     }
     @{
+        Name = 'glob'; PathKey = 'dir_path'
+        Description = 'Find files by path pattern, newest first.'
+        Parameters = @(
+            @('pattern', 'string', $true,
+                'Glob matched against the path below dir_path, for example **/*.ps1.'),
+            @('dir_path', 'string', $false, 'Defaults to the working directory.'),
+            @('case_sensitive', 'boolean', $false, 'Defaults to false.'))
+        Run = {
+            param($Arguments)
+            $exact = [bool]$Arguments['case_sensitive']
+            Find-File $Arguments.pattern $Arguments.dir_path $exact
+        }
+    }
+    @{
         Name = 'grep_search'; PathKey = 'path'
         Description = 'Search file contents with a .NET regex.'
         Parameters = @(
@@ -4418,19 +4432,23 @@ function Read-FileRange {
     return $builder.ToString()
 }
 
-function Search-FileContent {
+function Invoke-FileWalk {
     <#
     .SYNOPSIS
-    Searches text files below a directory, for at most 15 seconds.
+    Calls Visit for each file below a directory, for at most 15 seconds.
+
+    .DESCRIPTION
+    Skips links, env files, app data and folders of dependencies and build output.
+    Stops early when Visit returns $true. Problems are added to Notes.
     #>
-    [OutputType([string])]
-    param([string]$Pattern, [string]$Path, [string]$Include)
+    [OutputType([void])]
+    param(
+        [string]$Path,
+        [Collections.Generic.List[string]]$Notes,
+        [scriptblock]$Visit
+    )
     if (-not [IO.Directory]::Exists($Path)) { throw "Directory not found: $Path" }
-    if (-not $Include) { $Include = '*' }
-    $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Multiline'
-    $regex = [regex]::new($Pattern, $options, [TimeSpan]::FromSeconds(2))
     $skip = '.git', '.svn', 'node_modules', 'bin', 'obj', '.venv', '__pycache__'
-    $found = [Collections.Generic.List[string]]::new()
     $queue = [Collections.Generic.Queue[IO.DirectoryInfo]]::new()
     $queue.Enqueue(([IO.DirectoryInfo]::new($Path)))
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -4438,18 +4456,13 @@ function Search-FileContent {
         $folder = $queue.Dequeue()
         try { $entries = $folder.GetFileSystemInfos() }
         catch {
-            $reason = Get-ExceptionText $_.Exception
-            $found.Add("$($folder.FullName): $reason")
+            $Notes.Add("$($folder.FullName): $(Get-ExceptionText $_.Exception)")
             continue
         }
         foreach ($entry in $entries) {
-            if ($found.Count -ge 200) { $found.Add('.. stopped at 200 matches') }
-            elseif ($watch.Elapsed.TotalSeconds -gt 15) {
-                $found.Add('.. stopped after 15s')
-            }
-            $last = if ($found.Count -gt 0) { $found[$found.Count - 1] } else { '' }
-            if ($last.StartsWith('.. stopped')) {
-                return $found -join "`n"
+            if ($watch.Elapsed.TotalSeconds -gt 15) {
+                $Notes.Add('.. stopped after 15s')
+                return
             }
             if (Test-Link $entry) { continue }
             if (Test-AppFolder $entry.FullName) { continue }
@@ -4458,12 +4471,97 @@ function Search-FileContent {
                 continue
             }
             if (Test-EnvFile $entry.FullName) { continue }
-            $large = $entry.Length -gt $script:MaxTextBytes
-            if ($large -or $entry.Name -notlike $Include) {
-                continue
-            }
-            Add-FileMatch $found $regex $entry $Path
+            if (& $Visit $entry) { return }
         }
+    }
+}
+
+function Get-RelativePath {
+    [OutputType([string])]
+    param([string]$Path, [string]$Folder)
+    $trim = [IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar
+    return $Path.Substring($Folder.TrimEnd($trim).Length + 1)
+}
+
+function ConvertTo-GlobRegex {
+    <#
+    .SYNOPSIS
+    Converts a glob with *, **, ?, [a-z] and {a,b} to a regex for paths with "/".
+    #>
+    [OutputType([regex])]
+    param([string]$Pattern, [bool]$CaseSensitive)
+    $clean = $Pattern.Replace('\', '/') -replace '^(\./)+', ''
+    $builder = [Text.StringBuilder]::new('\A')
+    $depth = 0
+    $parts = '\*\*/|\*+|\?|\[[^\]/]+\]|[{},]|[^*?\[{},]+|.'
+    foreach ($match in [regex]::Matches($clean, $parts)) {
+        $part = $match.Value
+        $text = [regex]::Escape($part)
+        if ($part -eq '**/') { $text = '(?:[^/]+/)*' }
+        elseif ($part -eq '**') { $text = '.*' }
+        elseif ($part[0] -eq '*') { $text = '[^/]*' }
+        elseif ($part -eq '?') { $text = '[^/]' }
+        elseif ($part -match '^\[(!?)(.+)\]$') {
+            $not = if ($Matches[1]) { '^' } else { '' }
+            $text = "[$not$($Matches[2])]"
+        }
+        elseif ($part -eq '{') { $depth++; $text = '(?:' }
+        elseif ($part -eq '}' -and $depth -gt 0) { $depth--; $text = ')' }
+        elseif ($part -eq ',' -and $depth -gt 0) { $text = '|' }
+        [void]$builder.Append($text)
+    }
+    if ($depth -gt 0) { throw "The pattern has an unclosed brace: $Pattern" }
+    $options = if ($CaseSensitive) { 'CultureInvariant' } else { 'IgnoreCase' }
+    return [regex]::new("$builder\z", $options, [TimeSpan]::FromSeconds(2))
+}
+
+function Find-File {
+    <#
+    .SYNOPSIS
+    Lists files whose path below a directory matches a glob pattern, newest first.
+    #>
+    [OutputType([string])]
+    param([string]$Pattern, [string]$Path, [bool]$CaseSensitive)
+    $regex = ConvertTo-GlobRegex $Pattern $CaseSensitive
+    # A name such as [id].tsx is a valid pattern, but means the file if that exists.
+    if ([IO.File]::Exists("$Path/$Pattern")) {
+        $name = $Pattern.Replace('\', '/') -replace '^(\./)+', ''
+        $regex = [regex]::new('\A' + [regex]::Escape($name) + '\z', 'IgnoreCase')
+    }
+    $notes = [Collections.Generic.List[string]]::new()
+    $files = [Collections.Generic.List[IO.FileInfo]]::new()
+    Invoke-FileWalk $Path $notes {
+        param($File)
+        $name = (Get-RelativePath $File.FullName $Path).Replace('\', '/')
+        if ($regex.IsMatch($name)) { $files.Add($File) }
+    }
+    if ($files.Count -eq 0) { return (@('No files found.') + $notes) -join "`n" }
+    $workspace = $script:UI.Workspace
+    $lines = @($files | Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 200 | ForEach-Object {
+                # The other tools resolve relative paths against the working directory.
+                if (Test-InsideFolder $_.FullName $workspace) {
+                    Get-RelativePath $_.FullName $workspace
+                }
+                else { $_.FullName }
+            })
+    if ($files.Count -gt 200) { $lines += ".. $($files.Count - 200) more files" }
+    return ($lines + $notes) -join "`n"
+}
+
+function Search-FileContent {
+    [OutputType([string])]
+    param([string]$Pattern, [string]$Path, [string]$Include)
+    if (-not $Include) { $Include = '*' }
+    $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Multiline'
+    $regex = [regex]::new($Pattern, $options, [TimeSpan]::FromSeconds(2))
+    $found = [Collections.Generic.List[string]]::new()
+    Invoke-FileWalk $Path $found {
+        param($File)
+        if ($File.Length -gt $script:MaxTextBytes) { return }
+        if ($File.Name -notlike $Include) { return }
+        Add-FileMatch $found $regex $File $Path
+        if ($found.Count -ge 200) { $found.Add('.. stopped at 200 matches'); $true }
     }
     if ($found.Count -eq 0) { return 'No matches.' }
     return $found -join "`n"
@@ -4482,8 +4580,7 @@ function Add-FileMatch {
     if (Test-BinaryContent $bytes) { return }
     $text = $script:Utf8.GetString($bytes)
     if (-not $Regex.IsMatch($text)) { return }
-    $trim = [IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar
-    $name = $File.FullName.Substring($Root.TrimEnd($trim).Length + 1)
+    $name = Get-RelativePath $File.FullName $Root
     $number = 0
     foreach ($line in $text.Split([char]10)) {
         $number++

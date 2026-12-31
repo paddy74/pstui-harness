@@ -308,6 +308,38 @@ Test-Case 'Env files need approval and are skipped in searches' {
     Assert-Equal (Search-FileContent 'needle' $workspace '') 'plain.txt:1: needle'
 }
 
+Test-Case 'Glob patterns match paths' {
+    $match = {
+        param($pattern, $names)
+        $regex = ConvertTo-GlobRegex $pattern $false
+        @($names | Where-Object { $regex.IsMatch($_) }) -join ' '
+    }
+    $names = 'a.ps1', 'src/B.ps1', 'src/x/c.psm1', 'src/[id].ts'
+    Assert-Equal (& $match '*.ps1' $names) 'a.ps1'
+    Assert-Equal (& $match '**/*.ps1' $names) 'a.ps1 src/B.ps1'
+    Assert-Equal (& $match 'src\**' $names) ($names[1..3] -join ' ')
+    Assert-Equal (& $match '**/[!a].{ps1,psm1}' $names) 'src/B.ps1 src/x/c.psm1'
+    Assert-Equal (& $match './src/?.ps1' $names) 'src/B.ps1'
+    Assert-Throw { ConvertTo-GlobRegex '*.{a' $false } 'unclosed brace'
+}
+
+Test-Case 'Files are found newest first, without env files and dependencies' {
+    $root = Join-Path $workspace 'find'
+    $age = 0
+    foreach ($name in 'old.txt', 'sub/new.txt', '.env.txt', 'node_modules/x.txt') {
+        $path = Join-Path $root $name
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllText($path, 'x')
+        [IO.File]::SetLastWriteTimeUtc($path, [DateTime]::new(2020, 1, 1 + $age++))
+    }
+    $expected = @('find/sub/new.txt', 'find/old.txt')
+    $found = (Find-File '**/*.txt' $root $false).Replace('\', '/').Split([char]10)
+    Assert-Equal $found $expected
+    [IO.File]::WriteAllText((Join-Path $root '[id].ts'), 'x')
+    Assert-Equal (Find-File '[id].ts' $root $false).Replace('\', '/') 'find/[id].ts'
+    Assert-Equal (Find-File '*.none' $root $false) 'No files found.'
+}
+
 Test-Case 'Settings follow precedence and only app changes are saved' {
     $keep = $script:Config
     $user = Get-SettingPath
