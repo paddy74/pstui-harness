@@ -340,6 +340,20 @@ Test-Case 'Files are found newest first, without env files and dependencies' {
     Assert-Equal (Find-File '*.none' $root $false) 'No files found.'
     $match = Search-FileContent 'x' (Join-Path $root 'sub') ''
     Assert-Equal $match.Replace('\', '/') 'find/sub/new.txt:1: x'
+    foreach ($include in 'sub/*.{txt,md}', 'n*.txt') {
+        $match = Search-FileContent 'x' $root $include
+        Assert-Equal $match.Replace('\', '/') 'find/sub/new.txt:1: x'
+    }
+    Assert-Equal (Search-FileContent 'x' $root '*.md') 'No matches.'
+}
+
+Test-Case 'A range of lines is read from a file' {
+    $path = Join-Path $workspace 'lines.txt'
+    [IO.File]::WriteAllText($path, "a`r`nb`r`nc`r`nd`r`n")
+    Assert-Equal (Read-FileRange $path 2 3) "2`tb`n3`tc`n(lines 2-3 of 4)"
+    Assert-Equal (Read-FileRange $path 4 0) "4`td`n"
+    Assert-Throw { Read-FileRange $path 3 2 } 'before start_line'
+    Assert-Throw { Read-FileRange $path 9 0 } 'has 4 lines'
 }
 
 Test-Case 'Settings follow precedence and only app changes are saved' {

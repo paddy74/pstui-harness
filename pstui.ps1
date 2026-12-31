@@ -4243,11 +4243,12 @@ $script:Tools = @(
         Description = 'Read a text file with line numbers.'
         Parameters = @(
             @('file_path', 'string', $true, 'File path.'),
-            @('offset', 'integer', $false, 'First line, starting at 1.'),
-            @('limit', 'integer', $false, 'Number of lines. Defaults to 1000.'))
+            @('start_line', 'integer', $false, 'First line, starting at 1.'),
+            @('end_line', 'integer', $false,
+                'Last line, included. Defaults to 1000 lines in total.'))
         Run = {
             param($Arguments)
-            $range = $Arguments['offset'], $Arguments['limit']
+            $range = $Arguments['start_line'], $Arguments['end_line']
             Read-FileRange $Arguments.file_path $range[0] $range[1]
         }
     }
@@ -4266,15 +4267,17 @@ $script:Tools = @(
         }
     }
     @{
-        Name = 'grep_search'; PathKey = 'path'
+        Name = 'grep_search'; PathKey = 'dir_path'
         Description = 'Search file contents with a .NET regex.'
         Parameters = @(
             @('pattern', 'string', $true, 'Case-insensitive regular expression.'),
-            @('path', 'string', $false, 'Defaults to the working directory.'),
-            @('include', 'string', $false, 'File name wildcard, for example *.ps1.'))
+            @('dir_path', 'string', $false, 'Defaults to the working directory.'),
+            @('include_pattern', 'string', $false,
+                'Glob for the files to search, for example *.ps1 or src/**.'))
         Run = {
             param($Arguments)
-            Search-FileContent $Arguments.pattern $Arguments.path $Arguments['include']
+            $files = $Arguments['include_pattern']
+            Search-FileContent $Arguments.pattern $Arguments.dir_path $files
         }
     }
     @{
@@ -4520,13 +4523,14 @@ function Get-DirectoryListing {
 
 function Read-FileRange {
     [OutputType([string])]
-    param([string]$Path, [int]$Offset, [int]$Limit)
+    param([string]$Path, [int]$Start, [int]$End)
     $text = (Read-TextContent $Path).Replace("`r`n", "`n") -replace '\n\z', ''
     $lines = $text.Split([char]10)
-    $first = [Math]::Max(1, $Offset)
-    if ($Limit -lt 1) { $Limit = 1000 }
-    $last = [Math]::Min($lines.Count, $first + $Limit - 1)
+    $first = [Math]::Max(1, $Start)
+    if ($End -lt 1) { $End = $first + 999 }
     if ($first -gt $lines.Count) { throw "The file has $($lines.Count) lines." }
+    if ($End -lt $first) { throw 'end_line is before start_line.' }
+    $last = [Math]::Min($lines.Count, $End)
     $builder = [Text.StringBuilder]::new()
     for ($i = $first; $i -le $last; $i++) {
         [void]$builder.Append("$i`t$($lines[$i - 1])`n")
@@ -4661,14 +4665,18 @@ function Find-File {
 function Search-FileContent {
     [OutputType([string])]
     param([string]$Pattern, [string]$Path, [string]$Include)
-    if (-not $Include) { $Include = '*' }
+    if (-not $Include) { $Include = '**' }
+    # Without a slash, the pattern is for file names in all subfolders.
+    if ($Include -notmatch '[\\/]') { $Include = "**/$Include" }
+    $filter = ConvertTo-GlobRegex $Include $false
     $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Multiline'
     $regex = [regex]::new($Pattern, $options, [TimeSpan]::FromSeconds(2))
     $found = [Collections.Generic.List[string]]::new()
     Invoke-FileWalk $Path $found {
         param($File)
         if ($File.Length -gt $script:MaxTextBytes) { return }
-        if ($File.Name -notlike $Include) { return }
+        $name = (Get-RelativePath $File.FullName $Path).Replace('\', '/')
+        if (-not $filter.IsMatch($name)) { return }
         Add-FileMatch $found $regex $File
         if ($found.Count -ge 200) { $found.Add('.. stopped at 200 matches'); $true }
     }
@@ -4707,7 +4715,7 @@ function Get-EditedText {
     #>
     [OutputType([string])]
     param([string]$Text, [string]$Old, [string]$New)
-    if (-not $Old) { throw 'old_text is empty.' }
+    if (-not $Old) { throw 'old_string is empty.' }
     $before = $Old.Replace("`r`n", "`n")
     $after = $New.Replace("`r`n", "`n")
     if ($Text.Contains("`r`n")) {
@@ -4716,9 +4724,9 @@ function Get-EditedText {
     }
     $ordinal = [StringComparison]::Ordinal
     $at = $Text.IndexOf($before, $ordinal)
-    if ($at -lt 0) { throw 'old_text was not found in the file.' }
+    if ($at -lt 0) { throw 'old_string was not found in the file.' }
     if ($Text.IndexOf($before, $at + 1, $ordinal) -ge 0) {
-        throw 'old_text occurs more than once. Include more context.'
+        throw 'old_string occurs more than once. Include more context.'
     }
     return $Text.Substring(0, $at) + $after + $Text.Substring($at + $before.Length)
 }
