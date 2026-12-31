@@ -524,6 +524,17 @@ Test-Case 'Command files become commands with arguments' {
     $script:CustomCommands = @()
 }
 
+Test-Case 'The status row works without a model' {
+    $message = New-Message 'assistant' 'hi'
+    $message.usage = @{ input = 1200; output = 5 }
+    $script:Session = New-Session
+    $script:Session.messages.Add($message)
+    $models = $script:Models
+    $script:Models = @()
+    try { Assert-Equal (Get-StatusRow 80).Contains('out 5') $true }
+    finally { $script:Models = $models }
+}
+
 Test-Case 'The command list removes control codes from descriptions' {
     $code = "$([char]27)]52;c;AA$([char]7)"
     $script:CustomCommands = @(@{ Name = 'zz'; Usage = $code; Help = $code })

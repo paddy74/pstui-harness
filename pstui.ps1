@@ -3559,7 +3559,8 @@ function Get-StatusRow {
     if (-not $ui.Follow) { $parts.Add('scrolled up') }
     $last = Get-LastUsage
     if ($last) {
-        $limit = [long](Get-Provider)['max_input']
+        $provider = Get-Provider
+        $limit = if ($provider) { [long]$provider['max_input'] } else { 0 }
         $of = if ($limit) { "/$(Format-Count $limit)" } else { '' }
         $parts.Add("in $(Format-Count $last.input)$of")
         $parts.Add("out $(Format-Count $last.output)")
