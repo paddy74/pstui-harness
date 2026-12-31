@@ -3598,8 +3598,9 @@ function Get-PopupRow {
     $shown = [Math]::Min($found.Count, $MaxRows)
     $top = [Math]::Max(0, $ui.PopupIndex - $shown + 1)
     for ($i = $top; $i -lt $top + $shown; $i++) {
-        $name = Format-Column " /$($found[$i].Name) $($found[$i].Usage)" 26
-        $help = Format-Column $found[$i].Help ($Width - 26)
+        $name = ConvertTo-SafeText " /$($found[$i].Name) $($found[$i].Usage)"
+        $name = Format-Column $name 26
+        $help = Format-Column (ConvertTo-SafeText $found[$i].Help) ($Width - 26)
         if ($i -eq $ui.PopupIndex) {
             $rows.Add((Format-Style ($name + $help) $script:Theme.select))
         }

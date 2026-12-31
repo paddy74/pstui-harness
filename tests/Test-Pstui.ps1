@@ -522,6 +522,19 @@ Test-Case 'Command files become commands with arguments' {
     $script:CustomCommands = @()
 }
 
+Test-Case 'The command list removes control codes from descriptions' {
+    $code = "$([char]27)]52;c;AA$([char]7)"
+    $script:CustomCommands = @(@{ Name = 'zz'; Usage = $code; Help = $code })
+    $script:Editor = New-Editor
+    $script:Editor.Text = '/zz'
+    $text = (Get-PopupRow 90 5) -join ''
+    $script:Editor = $null
+    $script:CustomCommands = @()
+    Assert-Equal $text.Contains('/zz') $true
+    Assert-Equal $text.Contains("$([char]27)]") $false
+    Assert-Equal $text.Contains([string][char]7) $false
+}
+
 Test-Case 'Skills are found, listed and read from their folders' {
     $write = {
         param($parent, $name, $fields)
