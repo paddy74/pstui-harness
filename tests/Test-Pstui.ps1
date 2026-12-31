@@ -538,7 +538,8 @@ Test-Case 'The command list removes control codes from descriptions' {
 }
 
 Test-Case 'Only quotes around a whole front matter value are removed' {
-    $text = "---`na: Handle `"foo`"`nb: `"Say \`"hi\`"`"`nc: 'it''s'`nd: 'a' or 'b'`n---`nx"
+    $lines = '---', 'a: Handle "foo"', 'b: "Say \"hi\""', "c: 'it''s'", "d: 'a' or 'b'"
+    $text = ($lines + '---', 'x') -join "`n"
     $fields = (Read-FrontMatter $text).Fields
     $found = @('a', 'b', 'c', 'd' | ForEach-Object { $fields[$_] })
     Assert-Equal $found @('Handle "foo"', 'Say "hi"', "it's", "'a' or 'b'")
@@ -565,6 +566,7 @@ Test-Case 'Skills are found, listed and read from their folders' {
     Update-CustomCommand
     Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('greet', 'manual')
     Assert-Equal $script:LoadProblems.Count 1
+    Assert-Equal (Get-CommandHelp $script:Skills[1]) '(project) Manual'
     $catalog = Get-SkillCatalog
     $expected = '<name>greet</name><description>Greets: people &amp; dogs. Use for'
     Assert-Equal $catalog.Contains($expected) $true

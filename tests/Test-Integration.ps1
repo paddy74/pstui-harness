@@ -526,12 +526,12 @@ try {
         [IO.File]::WriteAllText((Join-Path $script:Greet 'SKILL.md'), $text)
         Send-Text '/skills'
         Send-Key 'Enter'
-        Wait-Screen 'greet +Say hello'
+        Wait-Screen 'greet +\(user\) Say hello'
         Send-Key 'Escape'
         Send-Text '?'
         Wait-Screen 'Esc close'
         Send-Key 'End'
-        Wait-Screen '/greet +Say hello'
+        Wait-Screen '/greet +\(user\) Say hello'
         Invoke-Check 'the help fits the window' {
             $wide = @((Get-ScreenText).Split([char]10) |
                     Where-Object { (Get-TextWidth $_) -gt 100 })

@@ -229,7 +229,8 @@ Links in your own skill folders are followed. To use a skill from another place 
 project, link it in `%USERPROFILE%\.agents\skills\`.
 
 If two skills have the same name, a project's skill wins over yours, and `.agents` wins over
-`.pstui`. A skill wins over a custom command. Built-in commands win over both.
+`.pstui`. A skill wins over a custom command. Built-in commands win over both. The
+command list shows `(user)` or `(project)` before the description of a skill or command.
 
 ## API keys
 

@@ -3600,6 +3600,18 @@ function Get-PopupCommand {
     return , @($exact + $names + $others)
 }
 
+function Get-CommandHelp {
+    <#
+    .SYNOPSIS
+    Returns the help of a command, after its source if it is not built in.
+    #>
+    [OutputType([string])]
+    param([hashtable]$Command)
+    $help = ConvertTo-SafeText $Command.Help
+    if (-not $Command.Source) { return $help }
+    return "($($Command.Source)) $help"
+}
+
 function Get-PopupRow {
     [OutputType([Collections.Generic.List[string]])]
     param([int]$Width, [int]$MaxRows)
@@ -3613,7 +3625,7 @@ function Get-PopupRow {
     for ($i = $top; $i -lt $top + $shown; $i++) {
         $name = ConvertTo-SafeText " /$($found[$i].Name) $($found[$i].Usage)"
         $name = Format-Column $name 26
-        $help = Format-Column (ConvertTo-SafeText $found[$i].Help) ($Width - 26)
+        $help = Format-Column (Get-CommandHelp $found[$i]) ($Width - 26)
         if ($i -eq $ui.PopupIndex) {
             $rows.Add((Format-Style ($name + $help) $script:Theme.select))
         }
@@ -6364,6 +6376,7 @@ function Update-CustomCommand {
             try {
                 if ($inside) { $path = Resolve-LinkPath $path $project }
                 $found[$name] = ConvertTo-CustomCommand $name $path
+                $found[$name].Source = if ($inside) { 'project' } else { 'user' }
             }
             catch { Add-LoadProblem $path $_.Exception }
         }
@@ -6469,6 +6482,7 @@ function Update-Skill {
                 if ($inside) { $path = Resolve-LinkPath $path $inside }
                 if (-not [IO.File]::Exists($path)) { continue }
                 $skill = ConvertTo-Skill $path
+                $skill.Source = if ($inside) { 'project' } else { 'user' }
                 $found[$skill.Name] = $skill
             }
             catch { Add-LoadProblem $path $_.Exception }
@@ -6619,7 +6633,7 @@ function Select-Skill {
         return
     }
     $items = @($script:Skills | ForEach-Object {
-            @{ Label = $_.Name; Detail = $_.Help; Value = $_ }
+            @{ Label = $_.Name; Detail = (Get-CommandHelp $_); Value = $_ }
         })
     $skill = Select-Item 'Skills' $items
     if ($skill) { Set-EditorText "/$($skill.Name) " }
@@ -6883,7 +6897,7 @@ function Show-Help {
     foreach ($command in @($script:Commands) + $script:CustomCommands) {
         $name = ConvertTo-SafeText "/$($command.Name) $($command.Usage)"
         $name = Format-Column $name 26
-        $help = ConvertTo-SafeText $command.Help
+        $help = Get-CommandHelp $command
         if ($command.Aliases) { $help += " (also /$($command.Aliases -join ', /'))" }
         $help = Limit-Text $help ($script:UI.Width - 30)
         $lines.Add((Format-Style $name $accent) + $help)
