@@ -627,8 +627,10 @@ try {
         Wait-Screen 'Do you trust the files'
         Wait-Time 800
         Send-Key 'Y'
-        Wait-Screen 'Using .*AGENTS.md'
+        # A long path can hide the file name.
+        Wait-Screen 'Using '
         Invoke-Check 'the settings are applied' {
+            Assert-Equal (Get-InstructionFile) $script:Agents
             Assert-Equal $script:Session.system 'theirs'
             [IO.File]::Delete($script:Agents)
             [IO.File]::Delete($script:Local)
