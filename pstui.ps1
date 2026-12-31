@@ -4389,6 +4389,7 @@ function Get-ActiveTool {
     #>
     [OutputType([hashtable[]])]
     param()
+    if (-not $script:Config.toolsEnabled) { return }
     $plan = $script:UI.PermissionMode -eq 'plan'
     $listed = @(Get-ListedSkill).Count -gt 0
     foreach ($tool in $script:Tools) {
@@ -4966,8 +4967,9 @@ function Invoke-ToolCall {
     try {
         $tool = Get-ActiveTool | Where-Object { $_.Name -eq $name }
         if (-not $tool) {
-            $mode = $script:UI.PermissionMode
-            throw "This tool is not available in permission mode ${mode}: $name"
+            $state = "permission mode $($script:UI.PermissionMode)"
+            if (-not $script:Config.toolsEnabled) { $state = 'tools are off' }
+            throw "This tool is not available ($state): $name"
         }
         $json = [string]$Call.function.arguments
         $arguments = [ordered]@{}

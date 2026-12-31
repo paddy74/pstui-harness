@@ -538,6 +538,7 @@ Test-Case 'Skills are found, listed and read from their folders' {
     $hidden = "description: Manual`r`ndisable-model-invocation: true"
     $null = & $write (Join-Path $workspace '.agents') 'manual' $hidden
     $null = & $write (Join-Path $workspace '.pstui') 'broken' 'name: broken'
+    $script:Config.toolsEnabled = $true
     Assert-Equal @(Get-ActiveTool).Name.Contains('activate_skill') $false
     Update-CustomCommand
     Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('greet', 'manual')
@@ -569,6 +570,7 @@ Test-Case 'Skills are found, listed and read from their folders' {
     }
     Update-CustomCommand
     $script:CustomCommands = @()
+    $script:Config.toolsEnabled = $false
 }
 
 Test-Case 'Links of project skills must stay in the project' {
@@ -641,7 +643,7 @@ Test-Case 'Accepted edits still ask for commands and special folders' {
     finally { $script:UI.PermissionMode = 'default' }
 }
 
-Test-Case 'Plan mode only reads until the plan is approved' {
+Test-Case 'Tools are refused when off, and plan mode only reads' {
     $script:Answer = 'N'
     function Show-Panel { return $script:Answer }
     $call = {
@@ -654,6 +656,11 @@ Test-Case 'Plan mode only reads until the plan is approved' {
     $plan = [ordered]@{ plan = '# Steps' }
     try {
         $script:UI.Width = 80
+        [IO.File]::WriteAllText((Join-Path $workspace 'code.txt'), 'secret')
+        $read = [ordered]@{ file_path = 'code.txt' }
+        Assert-Equal (& $call 'read_file' $read).Text.Contains('tools are off') $true
+        $script:Config.toolsEnabled = $true
+        Assert-Equal (& $call 'read_file' $read).Text "1`tsecret`n"
         $script:UI.PermissionMode = 'plan'
         Assert-Equal ((Get-ActiveTool | ForEach-Object { $_.Name }) -join ' ') `
             'list_directory read_file glob grep_search exit_plan_mode'
@@ -673,7 +680,10 @@ Test-Case 'Plan mode only reads until the plan is approved' {
         $text = (& $call 'exit_plan_mode' $plan).Text
         Assert-Equal $text.StartsWith('Error: This tool is not available') $true
     }
-    finally { $script:UI.PermissionMode = 'default' }
+    finally {
+        $script:UI.PermissionMode = 'default'
+        $script:Config.toolsEnabled = $false
+    }
 }
 
 Test-Case 'AGENTS.md of the working directory joins the system prompt' {
@@ -725,7 +735,9 @@ Test-Case 'A path argument cannot make a command trusted' {
             name = 'run_shell_command'; arguments = '{"command":"exit 1","path":"."}'
         }
     }
-    Assert-Equal (Invoke-ToolCall $call).Text 'The user declined this call.'
+    $script:Config.toolsEnabled = $true
+    try { Assert-Equal (Invoke-ToolCall $call).Text 'The user declined this call.' }
+    finally { $script:Config.toolsEnabled = $false }
 }
 
 Test-Case 'Edits need a unique match and keep line endings' {
