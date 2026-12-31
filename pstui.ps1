@@ -1216,12 +1216,15 @@ function ConvertTo-SessionText {
     [void]$builder.Append("`n")
     foreach ($message in $Session.messages) {
         if ($message.role -eq 'note') { continue }
-        $record = [ordered]@{}
-        foreach ($key in $message.Keys) {
-            if ($key -ne '_id') { $record[$key] = $message[$key] }
+        # Messages do not change after the first save, so their text is kept.
+        if (-not $message['_line']) {
+            $record = [ordered]@{}
+            foreach ($key in $message.Keys) {
+                if ($key -notlike '_*') { $record[$key] = $message[$key] }
+            }
+            $message._line = ConvertTo-JsonText $record
         }
-        Add-JsonValue $builder $record
-        [void]$builder.Append("`n")
+        [void]$builder.Append($message._line).Append("`n")
     }
     return $builder.ToString()
 }
@@ -1240,6 +1243,7 @@ function ConvertFrom-SessionText {
         }
         $script:NextId++
         $record['_id'] = $script:NextId
+        $record['_line'] = $line
         $session.messages.Add($record)
     }
     if (-not $session) { throw 'The chat file is empty.' }
