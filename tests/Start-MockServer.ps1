@@ -113,13 +113,15 @@ function Write-ChatReply {
         "Connection: close`r`n`r`n")
     $wantsPing = ($last.role -eq 'user' -and $prompt -match 'ping')
     $wantsFile = ($last.role -eq 'user' -and $prompt -match 'Create AGENTS.md')
-    if (($wantsPing -or $wantsFile) -and $request.tools) {
+    $wantsSkill = ($last.role -eq 'user' -and $prompt -match 'use a skill')
+    if (($wantsPing -or $wantsFile -or $wantsSkill) -and $request.tools) {
         $name = 'run_shell_command'
         $values = @{ command = $script:Command }
         if ($wantsFile) {
             $name = 'write_file'
             $values = @{ file_path = 'AGENTS.md'; content = 'Run the tests.' }
         }
+        if ($wantsSkill) { $name = 'activate_skill'; $values = @{ name = 'greet' } }
         $arguments = ConvertTo-Json -InputObject $values -Compress
         $function = @{ name = $name; arguments = $arguments }
         $call = @{ index = 0; id = 'call_1'; type = 'function'; function = $function }

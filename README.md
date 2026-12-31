@@ -28,6 +28,7 @@ pstui uses the names, keys and file formats of common AI command-line tools.
 | `settings.json` for the user and the project, `-Settings`, `-SystemPrompt`, `-p` | Claude Code |
 | `auth.json` for saved keys | Codex, OpenCode |
 | `commands\*.md`, `$ARGUMENTS`, `/permissions`, `acceptEdits`, `/effort` | Claude Code |
+| `SKILL.md`, `.agents\skills\`, `/skill-name` | Agent Skills standard and the tools that support it |
 | `/connect`, `provider/model`, `/details` | OpenCode |
 | `/mention` | Codex |
 | Tool names and parameters, such as `read_file` and `file_path` | Gemini CLI |
@@ -100,8 +101,10 @@ Other properties are ignored.
 | `%USERPROFILE%\.pstui\auth.json` | API keys, encrypted |
 | `%USERPROFILE%\.pstui\AGENTS.md` | Instructions for every project |
 | `%USERPROFILE%\.pstui\commands\` | Custom commands |
+| `%USERPROFILE%\.agents\skills\`, `%USERPROFILE%\.pstui\skills\` | Skills |
 | `.pstui\settings.json` | Project settings, in the folder that pstui starts in |
 | `.pstui\commands\` | Custom commands of the project |
+| `.agents\skills\`, `.pstui\skills\` | Skills of the project |
 
 If the folder is read-only, `data` moves to `%USERPROFILE%\.pstui\data`.
 `-DataPath <folder>` selects another place.
@@ -173,6 +176,30 @@ Review $ARGUMENTS for bugs. Follow @docs/style.md.
 
 Without `$ARGUMENTS`, the arguments are added at the end. pstui reads the files at startup
 and after `/cd`. In these files, `@path` works only for files in the working directory.
+
+### Skills
+
+A skill is a folder with a `SKILL.md`, in the [Agent Skills](https://agentskills.io) format:
+
+```
+---
+name: release-notes
+description: Write release notes. Use when the user asks for a changelog.
+---
+Read the commits since the last tag. Follow references/style.md.
+```
+
+With tools on, the model sees the name and description of each skill, and gets the
+instructions with `activate_skill` when a task needs them. pstui asks first. The model can
+then read the other files of the skill without asking, until exit or `/cd`. Scripts of a
+skill run as commands and always ask.
+
+`/release-notes <text>` uses a skill directly, also with tools off. `/skills` lists all
+skills and loads new ones. With `disable-model-invocation: true` in the front matter, only
+you can use the skill.
+
+If two skills have the same name, a project's skill wins over yours, and `.agents` wins over
+`.pstui`. A skill wins over a custom command. Built-in commands win over both.
 
 ## API keys
 

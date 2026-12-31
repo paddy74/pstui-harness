@@ -62,6 +62,7 @@ function Complete-Test {
 # Keep this computer's own settings out of the tests.
 Get-ChildItem Env:PSTUI_* | Remove-Item
 $script:UserFolder = Join-Path $script:Folder 'user'
+$script:AgentsFolder = Join-Path $script:Folder 'agents'
 $script:StartFolder = Join-Path $script:Folder 'project'
 $null = [IO.Directory]::CreateDirectory((Join-Path $script:StartFolder '.pstui'))
 $null = [IO.Directory]::CreateDirectory($script:UserFolder)

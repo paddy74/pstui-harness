@@ -439,7 +439,7 @@ Test-Case 'A VS Code models file is loaded and its limits are applied' {
         Assert-Equal @($request.Headers.GetValues('x-api-key')) @('secret')
         Assert-Equal $request.Headers.Contains('Authorization') $false
         $params = @{ reasoning_effort = 'high' }
-        $body = New-ChatBody $record (New-Session) $params '' $script:ToolDefinitions
+        $body = New-ChatBody $record (New-Session) $params '' @(@{ type = 'function' })
         $fields = @('model', 'messages', 'stream', 'stream_options', 'top_k')
         Assert-Equal @($body.Keys) $fields
         Add-ModelEntry $record ([ordered]@{ id = 'new/one'; name = 'new/one' })
@@ -503,6 +503,55 @@ Test-Case 'Command files become commands with arguments' {
     $command = $script:CustomCommands[0]
     Assert-Equal @($command.Name, $command.Usage, $command.Help, $command.Body) `
         @('git:review', '<file>', 'Review code', 'Read $ARGUMENTS.')
+    $script:CustomCommands = @()
+}
+
+Test-Case 'Skills are found, listed and read from their folders' {
+    $write = {
+        param($parent, $name, $fields)
+        $folder = Join-Path (Join-Path $parent 'skills') $name
+        $null = [IO.Directory]::CreateDirectory((Join-Path $folder 'docs'))
+        $text = "---`r`n$fields`r`n---`r`nSay hi to `$ARGUMENTS."
+        [IO.File]::WriteAllText((Join-Path $folder 'SKILL.md'), $text)
+        [IO.File]::WriteAllText((Join-Path (Join-Path $folder 'docs') 'a.md'), 'x')
+        $folder
+    }
+    $user = & $write $script:UserFolder 'greet' "name: greet`r`ndescription: Old"
+    $folded = "description: >-`r`n  Greets: people & dogs.`r`n  Use for hellos."
+    $folder = & $write $script:AgentsFolder 'greet' "name: greet`r`n$folded"
+    $hidden = "description: Manual`r`ndisable-model-invocation: true"
+    $null = & $write (Join-Path $workspace '.agents') 'manual' $hidden
+    $null = & $write (Join-Path $workspace '.pstui') 'broken' 'name: broken'
+    Assert-Equal @(Get-ActiveTool).Name.Contains('activate_skill') $false
+    Update-CustomCommand
+    Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('greet', 'manual')
+    Assert-Equal $script:SkillProblems.Count 1
+    $catalog = Get-SkillCatalog
+    $expected = '<name>greet</name><description>Greets: people &amp; dogs. Use for'
+    Assert-Equal $catalog.Contains($expected) $true
+    Assert-Equal $catalog.Contains('manual') $false
+    $tool = @(Get-ActiveTool | Where-Object { $_.Name -eq 'activate_skill' })[0]
+    $schema = (New-ToolDefinition $tool).function.parameters.properties.name
+    Assert-Equal @($schema.enum).Count 1
+    Assert-Throw { Get-ListedSkill 'manual' } 'Unknown skill'
+
+    $file = Join-Path (Join-Path $folder 'docs') 'a.md'
+    Assert-Equal (Test-SkillPath $file) $false
+    $text = Get-SkillText $script:Skills[0] 'Ann'
+    Assert-Equal ($text -match '(?s)Say hi to Ann\..*<file>docs.a\.md</file>') $true
+    Assert-Equal (Test-SkillPath $file) $true
+    Assert-Equal (Test-SkillPath (Join-Path $folder '.env')) $false
+    Assert-Equal (Test-TrustedPath $file) $false
+    Assert-Equal (Test-SkillPath (Join-Path $user 'SKILL.md')) $false
+    $session = New-Session
+    $session.messages.Add((New-Message 'user' $text))
+    Assert-Equal (Get-SkillContent $session) $text
+    $script:UI.SkillFolders.Clear()
+    foreach ($parent in $script:UserFolder, $script:AgentsFolder,
+        (Join-Path $workspace '.agents'), (Join-Path $workspace '.pstui')) {
+        [IO.Directory]::Delete((Join-Path $parent 'skills'), $true)
+    }
+    Update-CustomCommand
     $script:CustomCommands = @()
 }
 

@@ -518,6 +518,52 @@ try {
         }
     }
 
+    Test-Scenario 'Skills are used by the model after approval and by the user' {
+        $script:Greet = Join-Path $script:AgentsFolder 'skills'
+        $script:Greet = Join-Path $script:Greet 'greet'
+        $null = [IO.Directory]::CreateDirectory($script:Greet)
+        $text = "---`nname: greet`ndescription: $('Say hello. ' * 40)`n---`nSay hi."
+        [IO.File]::WriteAllText((Join-Path $script:Greet 'SKILL.md'), $text)
+        Send-Text '/skills'
+        Send-Key 'Enter'
+        Wait-Screen 'greet +Say hello'
+        Send-Key 'Escape'
+        Send-Text '?'
+        Wait-Screen 'Esc close'
+        Send-Key 'End'
+        Wait-Screen '/greet +Say hello'
+        Invoke-Check 'the help fits the window' {
+            $wide = @((Get-ScreenText).Split([char]10) |
+                    Where-Object { (Get-TextWidth $_) -gt 100 })
+            Assert-Equal $wide.Count 0
+        }
+        Send-Key 'Escape'
+        Send-Text 'use a skill'
+        Send-Key 'Enter'
+        Wait-Screen 'Allow activate_skill'
+        Wait-Time 800
+        Send-Key 'Y'
+        Wait-Screen 'The command result arrived'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Send-Text '/greet Ann'
+        Send-Key 'Enter'
+        Wait-Screen 'This paragraph'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Invoke-Check 'both messages have the instructions' {
+            $messages = $script:Session.messages
+            Assert-Equal $messages[2].content.Contains('Say hi.') $true
+            Assert-Equal $messages[4].content.EndsWith('ARGUMENTS: Ann') $true
+            Assert-Equal $messages[4].skill '/greet Ann'
+        }
+        Send-Text '/undo'
+        Send-Key 'Enter'
+        Wait-Screen '> /greet Ann'
+        Invoke-Check 'the skill is removed' {
+            [IO.Directory]::Delete($script:Greet, $true)
+            [IO.File]::Delete((Get-SessionPath $script:Session.id))
+        }
+    }
+
     Test-Scenario 'The last chat of the folder can be continued' {
         $script:Options.Continue = $true
         Wait-Screen 'which model 42'
