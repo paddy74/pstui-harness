@@ -735,6 +735,76 @@ Test-Case 'AGENTS.md of the working directory joins the system prompt' {
     [IO.Directory]::Delete($sub, $true)
 }
 
+Test-Case 'The longest matching rule decides about trust' {
+    $user = [Environment]::GetFolderPath('UserProfile')
+    $base = Join-Path $user 'work'
+    $keep = $script:FolderTrust
+    $script:FolderTrust = [ordered]@{
+        $user = 'TRUST_FOLDER'
+        $base = 'TRUST_FOLDER'
+        (Join-Path $base 'bad') = 'DO_NOT_TRUST'
+        (Join-Path $base 'bad/good/one') = 'TRUST_PARENT'
+        (Join-Path $user 'one') = 'TRUST_PARENT'
+    }
+    $test = { param($path) Get-FolderTrust (Join-Path $user $path) }
+    try {
+        Assert-Equal (& $test 'work/a') $true
+        Assert-Equal (& $test 'work/bad/x') $false
+        Assert-Equal (& $test 'work/bad/good/two') $true
+        Assert-Equal (& $test 'workshop') $null
+        Assert-Equal (Get-FolderTrust $user) $true
+    }
+    finally { $script:FolderTrust = $keep }
+}
+
+Test-Case 'Nothing is loaded from a project that is not trusted' {
+    $project = Join-Path $script:Folder 'cloned'
+    $sub = Join-Path $project 'src'
+    foreach ($name in '.git', 'src/.pstui/commands', 'src/.agents/skills/s') {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $project $name))
+    }
+    $files = @{
+        'AGENTS.md' = 'Root.'; 'src/AGENTS.md' = 'Sub.'
+        'src/.pstui/settings.json' = '{"systemPrompt":"theirs"}'
+        'src/.pstui/commands/c.md' = 'x'
+        'src/.agents/skills/s/SKILL.md' = "---`ndescription: d`n---`nx"
+    }
+    foreach ($name in $files.get_Keys()) {
+        [IO.File]::WriteAllText((Join-Path $project $name), $files[$name])
+    }
+    $start = $script:StartFolder
+    $keep = $script:Config
+    $script:StartFolder = $script:UI.Workspace = $sub
+    $load = {
+        Import-Config
+        Update-CustomCommand
+        $counts = @($script:CustomCommands.Count, @(Get-InstructionFile).Count)
+        "$($script:Config.systemPrompt) $($counts -join ' ')"
+    }
+    try {
+        Assert-Equal (Get-ProjectFolder) $project
+        Assert-Equal @(Get-ProjectContent).Count 5
+        Set-FolderTrust $project 'DO_NOT_TRUST'
+        Assert-Equal (& $load) ' 0 0'
+        $script:Config.toolsEnabled = $true
+        Assert-Throw { Set-PermissionMode 'acceptEdits' } 'needs a trusted project'
+        Switch-PermissionMode
+        Assert-Equal $script:UI.PermissionMode 'plan'
+        Switch-PermissionMode
+        Assert-Equal $script:UI.PermissionMode 'default'
+        Set-FolderTrust $project 'TRUST_FOLDER'
+        Assert-Equal (& $load) 'theirs 2 2'
+    }
+    finally {
+        $script:StartFolder = $start
+        $script:UI.Workspace = $workspace
+        $script:UI.PermissionMode = 'default'
+        $script:Config = $keep
+        $script:CustomCommands = @()
+        $script:Skills = @()
+    }
+}
+
 Test-Case 'A linked AGENTS.md is read only from the project' {
     $outside = Join-Path $script:Folder 'outside.txt'
     [IO.File]::WriteAllText($outside, 'secret')

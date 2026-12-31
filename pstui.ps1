@@ -191,6 +191,8 @@ $script:SavedKeys = [ordered]@{}
 $script:CustomCommands = @()
 $script:Skills = @()
 $script:LoadProblems = @()
+$script:FolderTrust = [ordered]@{}
+$script:EmptyProject = ''
 $script:PermissionModes = 'default', 'acceptEdits', 'plan'
 $script:Session = $null
 $script:Editor = $null
@@ -890,9 +892,10 @@ function Import-Config {
     $projectPath = Get-SettingPath -Project
     $user = Read-SettingFile $userPath
     $project = [ordered]@{}
-    if ($projectPath -ne $userPath) {
+    $script:FolderTrust = Read-TrustFile
+    $root = Get-ProjectFolder $script:StartFolder
+    if ($projectPath -ne $userPath -and (Test-ProjectTrust $root)) {
         try {
-            $root = Get-ProjectFolder $script:StartFolder
             $projectPath = Resolve-LinkPath $projectPath $root
             $project = Read-SettingFile $projectPath
         }
@@ -4933,7 +4936,7 @@ function Request-ToolApproval {
     if ($editable -and $script:UI.PermissionMode -eq 'acceptEdits') { return 'yes' }
     $keys = @('Y', 'N')
     $footer = 'Y allow  N decline  Esc stop'
-    if ($editable) {
+    if ($editable -and (Test-ProjectTrust)) {
         $keys += 'A'
         $footer = 'Y allow  A accept all edits until exit  N decline  Esc stop'
     }
@@ -4956,9 +4959,13 @@ function Request-PlanApproval {
     if (-not $Plan.Trim()) { throw 'The plan is empty.' }
     $view = New-MarkdownView ($script:UI.Width - 4)
     Update-MarkdownView $view $Plan $true
-    $footer = 'Y start  A start and accept edits  N keep planning'
-    $lines = $view.Lines.ToArray()
-    $answer = Show-Panel 'Start this plan?' $lines $footer @('Y', 'A', 'N') 600
+    $keys = @('Y', 'N')
+    $footer = 'Y start  N keep planning'
+    if (Test-ProjectTrust) {
+        $keys += 'A'
+        $footer = 'Y start  A start and accept edits  N keep planning'
+    }
+    $answer = Show-Panel 'Start this plan?' $view.Lines.ToArray() $footer $keys 600
     Write-AppLog 'tool.approval' "exit_plan_mode $answer"
     if ($answer -notin 'Y', 'A') { return 'stop' }
     $script:UI.PermissionMode = 'default'
@@ -5111,6 +5118,153 @@ function Test-HomeFolder {
     return Test-InsideFolder ([Environment]::GetFolderPath('UserProfile')) $Folder
 }
 
+function Read-TrustFile {
+    <#
+    .SYNOPSIS
+    Reads trustedFolders.json: a map of folders to trust levels, as in Gemini CLI.
+    #>
+    [OutputType([Collections.IDictionary])]
+    param()
+    $path = Join-Path $script:UserFolder 'trustedFolders.json'
+    $rules = [ordered]@{}
+    foreach ($rule in (Read-SettingFile $path).GetEnumerator()) {
+        if ($rule.Value -cnotin 'TRUST_FOLDER', 'TRUST_PARENT', 'DO_NOT_TRUST') {
+            throw "$path has an unknown trust level: $($rule.Value)"
+        }
+        $rules[[IO.Path]::GetFullPath($rule.Key)] = $rule.Value
+    }
+    return $rules
+}
+
+function Set-FolderTrust {
+    [OutputType([void])]
+    param([string]$Folder, [string]$Level)
+    # Another pstui could have changed the file.
+    $script:FolderTrust = Read-TrustFile
+    $script:FolderTrust[$Folder] = $Level
+    [void][IO.Directory]::CreateDirectory($script:UserFolder)
+    $path = Join-Path $script:UserFolder 'trustedFolders.json'
+    Write-TextFile $path (Format-JsonText $script:FolderTrust)
+    Write-AppLog 'folder.trust' "$Level $Folder"
+}
+
+function Get-FolderTrust {
+    <#
+    .SYNOPSIS
+    Returns $true or $false by the rule with the longest path, or $null without a rule.
+
+    .DESCRIPTION
+    Trust in the home folder, or in a folder above it, does not count for the folders
+    below it. Otherwise it would include every downloaded project.
+    #>
+    [OutputType([object])]
+    param([string]$Folder)
+    $longest = -1
+    $trust = $null
+    foreach ($rule in $script:FolderTrust.GetEnumerator()) {
+        $path = [string]$rule.Key
+        if ($path.Length -le $longest) { continue }
+        $trusts = $rule.Value -ne 'DO_NOT_TRUST'
+        $parent = [IO.Path]::GetDirectoryName($path)
+        if ($rule.Value -eq 'TRUST_PARENT' -and $parent) { $path = $parent }
+        if (-not (Test-InsideFolder $Folder $path)) { continue }
+        $same = Test-InsideFolder $path $Folder
+        if ($trusts -and -not $same -and (Test-HomeFolder $path)) { continue }
+        $longest = ([string]$rule.Key).Length
+        $trust = $trusts
+    }
+    return $trust
+}
+
+function Test-ProjectTrust {
+    <#
+    .SYNOPSIS
+    Reports whether pstui may load the files of a project.
+    #>
+    [OutputType([bool])]
+    param([string]$Project = (Get-ProjectFolder))
+    $trust = Get-FolderTrust $Project
+    if ($null -ne $trust) { return $trust }
+    return $Project -eq $script:EmptyProject
+}
+
+function Get-ProjectContent {
+    <#
+    .SYNOPSIS
+    Lists the files and folders that pstui would load from the project.
+    #>
+    [OutputType([string[]])]
+    param()
+    $project = Get-ProjectFolder
+    $paths = @(Get-InstructionPath)
+    foreach ($folder in Get-ProjectConfigFolder) {
+        if ($folder -like '*.pstui') {
+            # /cd does not load settings.
+            if ((Get-WorkingFolder) -eq $script:StartFolder) {
+                $paths += Join-Path $folder 'settings.json'
+            }
+            $paths += Join-Path $folder 'commands'
+        }
+        $paths += Join-Path $folder 'skills'
+    }
+    foreach ($path in $paths) {
+        # A link out of the project is listed, but its target is not opened.
+        try { $real = Resolve-LinkPath $path $project }
+        catch { Get-RelativePath $path $project; continue }
+        if ([IO.File]::Exists($real) -or [IO.Directory]::Exists($real)) {
+            Get-RelativePath $path $project
+        }
+    }
+}
+
+function Confirm-ProjectTrust {
+    <#
+    .SYNOPSIS
+    Asks about a project that has files to load and no trust rule yet.
+    #>
+    [OutputType([void])]
+    param()
+    $script:EmptyProject = ''
+    $project = Get-ProjectFolder
+    if ($null -ne (Get-FolderTrust $project)) { return }
+    if (@(Get-ProjectContent).Count -gt 0) { Select-ProjectTrust; return }
+    # Files that are added while pstui runs, for example by /init, are the user's.
+    $script:EmptyProject = $project
+}
+
+function Select-ProjectTrust {
+    [OutputType([void])]
+    param()
+    $project = Get-ProjectFolder
+    $parent = [IO.Path]::GetDirectoryName($project)
+    $width = $script:UI.Width - 4
+    $lines = [Collections.Generic.List[string]]::new()
+    Add-PlainText $lines $project $width '' 0 '1'
+    $lines.Add('')
+    Add-PlainText $lines ('A trusted project can give instructions to the model, set ' +
+        'the model and its parameters, and add commands and skills. Trust it only if ' +
+        'you trust its author.') $width '' 0 ''
+    $content = @(Get-ProjectContent)
+    if ($content.Count -gt 0) {
+        $lines.Add('')
+        Add-PlainText $lines "Files to load:`n$($content -join "`n")" $width '' 0 ''
+    }
+    $keys = @('Y', 'N')
+    $footer = 'Y trust'
+    if ($parent -and -not (Test-HomeFolder $parent)) {
+        $keys += 'P'
+        $footer += "  P trust all of $parent"
+    }
+    $title = 'Do you trust the files in this folder?'
+    $answer = Show-Panel $title $lines.ToArray() "$footer  N don't trust" $keys 600
+    $level = switch ($answer) {
+        'Y' { 'TRUST_FOLDER' }
+        'P' { 'TRUST_PARENT' }
+        'N' { 'DO_NOT_TRUST' }
+    }
+    if ($level) { Set-FolderTrust $project $level }
+}
+
 function Get-InstructionPath {
     <#
     .SYNOPSIS
@@ -5141,6 +5295,7 @@ function Get-InstructionFile {
     $files = @(Join-Path $script:UserFolder 'AGENTS.md')
     $project = Get-ProjectFolder
     foreach ($path in Get-InstructionPath) {
+        if (-not (Test-ProjectTrust $project)) { break }
         $files += Resolve-ProjectPath $path $project
     }
     return @($files | Where-Object { [IO.File]::Exists($_) })
@@ -6191,7 +6346,10 @@ function Update-CustomCommand {
     $script:LoadProblems = @()
     $found = [ordered]@{}
     $project = Get-ProjectFolder
-    $own = @(Get-ProjectConfigFolder | Where-Object { $_ -like '*.pstui' })
+    $own = @()
+    if (Test-ProjectTrust $project) {
+        $own = @(Get-ProjectConfigFolder | Where-Object { $_ -like '*.pstui' })
+    }
     foreach ($folder in @($script:UserFolder) + $own) {
         $inside = $folder -ne $script:UserFolder
         $root = Join-Path $folder 'commands'
@@ -6290,7 +6448,8 @@ function Update-Skill {
     $found = [ordered]@{}
     $project = Get-ProjectFolder
     $user = $script:UserFolder, $script:AgentsFolder
-    foreach ($parent in $user + @(Get-ProjectConfigFolder)) {
+    $own = if (Test-ProjectTrust $project) { @(Get-ProjectConfigFolder) } else { @() }
+    foreach ($parent in $user + $own) {
         $inside = if ($parent -in $user) { '' } else { $project }
         $root = Join-Path $parent 'skills'
         try {
@@ -6527,40 +6686,80 @@ function Set-ToolFolder {
     $script:UI.SkillFolders.Clear()
     $script:Session.cwd = $full
     Save-Session
+    Confirm-ProjectTrust
     Update-CustomCommand
     Show-LoadProblem
+    if (-not (Test-ProjectTrust)) { Show-ProjectTrust; return }
     Set-Notice "Working directory: $full" 'ok'
 }
 
 function Set-PermissionMode {
     <#
     .SYNOPSIS
-    Sets what the tools may do. Lasts until exit.
+    Sets what the tools may do, until exit, or whether the project is trusted.
     #>
     [OutputType([void])]
     param([string]$Mode)
-    if (-not $script:Config.toolsEnabled) { throw 'Tools are off. Use /tools.' }
     if (-not $Mode) {
-        $Mode = Select-Item 'Permission mode' @(
+        $Mode = Select-Item 'Permissions' @(
             @{ Label = 'default'; Value = 'default'
                 Detail = 'Ask before every change' }
             @{ Label = 'acceptEdits'; Value = 'acceptEdits'
                 Detail = 'Edit files in the working directory without asking' }
             @{ Label = 'plan'; Value = 'plan'
                 Detail = 'Only read, and propose a plan' }
+            @{ Label = 'trust'; Value = 'trust'
+                Detail = 'Choose whether to load the files of this project' }
         )
         if (-not $Mode) { return }
     }
+    if ($Mode -eq 'trust') { Update-ProjectTrust; return }
     $Mode = @($script:PermissionModes | Where-Object { $_ -eq $Mode })[0]
-    if (-not $Mode) { throw 'Usage: /permissions [default|acceptEdits|plan]' }
+    if (-not $Mode) { throw 'Usage: /permissions [default|acceptEdits|plan|trust]' }
+    if (-not $script:Config.toolsEnabled) { throw 'Tools are off. Use /tools.' }
+    if ($Mode -eq 'acceptEdits' -and -not (Test-ProjectTrust)) {
+        throw 'acceptEdits needs a trusted project. Use /permissions trust.'
+    }
     $script:UI.PermissionMode = $Mode
     Set-Notice "Permission mode: $Mode" 'ok'
+}
+
+function Update-ProjectTrust {
+    <#
+    .SYNOPSIS
+    Asks again whether the project is trusted, and applies the answer.
+    #>
+    [OutputType([void])]
+    param()
+    Assert-Idle
+    $before = Test-ProjectTrust
+    Select-ProjectTrust
+    $trusted = Test-ProjectTrust
+    if ($trusted -eq $before) { Show-ProjectTrust; return }
+    $script:UI.SkillFolders.Clear()
+    if (-not $trusted -and $script:UI.PermissionMode -eq 'acceptEdits') {
+        $script:UI.PermissionMode = 'default'
+    }
+    Update-CustomCommand
+    Show-LoadProblem
+    Show-ProjectTrust
+    if (@(Get-ProjectContent) -match 'settings\.json$') {
+        Add-Note 'Restart pstui to apply this to the settings of the project.'
+    }
+}
+
+function Show-ProjectTrust {
+    [OutputType([void])]
+    param()
+    if (Test-ProjectTrust) { Set-Notice 'The project is trusted.' 'ok'; return }
+    Set-Notice 'Project files are not loaded. /permissions trust changes this.' 'warn'
 }
 
 function Switch-PermissionMode {
     [OutputType([void])]
     param()
-    $modes = $script:PermissionModes
+    $modes = @($script:PermissionModes)
+    if (-not (Test-ProjectTrust)) { $modes = @('default', 'plan') }
     $next = [Array]::IndexOf($modes, $script:UI.PermissionMode) + 1
     Set-PermissionMode $modes[$next % $modes.Count]
 }
@@ -6656,7 +6855,7 @@ function Show-Usage {
 function Get-LoadedFile {
     [OutputType([string[]])]
     param()
-    $files = @($script:SettingFiles)
+    $files = @($script:SettingFiles | Select-Object -Unique)
     if ($script:EnvPath) { $files += $script:EnvPath }
     return $files + @(Get-InstructionFile)
 }
@@ -6701,6 +6900,8 @@ function Show-Status {
     if ($script:Config.toolsEnabled) { $tools = "on, $($script:UI.PermissionMode)" }
     $lines.Add("Tools:              $tools")
     $lines.Add("Working directory:  $($script:UI.Workspace)")
+    $trust = if (Test-ProjectTrust) { 'trusted' } else { 'not trusted' }
+    $lines.Add("Project:            $(Get-ProjectFolder), $trust")
     $lines.Add("Data folder:        $($script:Paths.Root)")
     $lines.Add("Chat:               $($script:Session.id)")
     $lines.Add('')
@@ -6871,7 +7072,7 @@ $script:Commands = @(
         Action = { Clear-Attachment; Set-Notice 'Attachments removed' } }
     @{ Name = 'tools'; Usage = '[on|off]'; Help = 'Let the model use files and commands'
         Action = { param($text) Set-ToolMode $text } }
-    @{ Name = 'permissions'; Usage = '[mode]'; Help = 'Choose what the tools may do'
+    @{ Name = 'permissions'; Usage = '[mode]'; Help = 'Set the tool mode or trust'
         Action = { param($text) Set-PermissionMode $text } }
     @{ Name = 'plan'; Usage = '[prompt]'; Help = 'Plan first: only read until you agree'
         Action = { param($text) Start-Plan $text } }
@@ -7408,6 +7609,10 @@ function Invoke-Pstui {
     Write-AppLog 'app.files' (@(Get-LoadedFile) -join '; ')
     foreach ($note in $script:SettingNotes) { Write-AppLog 'settings.ignored' $note }
     if ($single) {
+        if (-not (Test-ProjectTrust) -and @(Get-ProjectContent).Count -gt 0) {
+            [Console]::Error.WriteLine('The files of this project are not loaded, ' +
+                'because it is not trusted. Start pstui here without -p to choose.')
+        }
         # The start log above has looked for AGENTS.md.
         @($script:SettingNotes) + $script:LoadProblems | ForEach-Object {
             [Console]::Error.WriteLine($_)
@@ -7424,11 +7629,18 @@ function Invoke-Pstui {
     try {
         Enter-Terminal
         Update-WindowSize
+        $trusted = Test-ProjectTrust
+        Confirm-ProjectTrust
+        if (-not $trusted -and (Test-ProjectTrust)) {
+            Import-Config $Options
+            if (-not $Options.Continue) { $script:Session = New-Session }
+        }
         Update-CustomCommand
         foreach ($note in $script:SettingNotes) { Add-Note $note 'warn' }
         Show-LoadProblem
         $agents = @(Get-InstructionFile)
-        if ($agents.Count -gt 0) { Set-Notice "Using $($agents -join ', ')" }
+        if (-not (Test-ProjectTrust)) { Show-ProjectTrust }
+        elseif ($agents.Count -gt 0) { Set-Notice "Using $($agents -join ', ')" }
         if ($script:Models.Count -eq 0) {
             Add-Note ('Welcome to pstui. Type /connect to add a provider, or / to ' +
                 'see all commands.')

@@ -591,6 +591,51 @@ try {
         Wait-Screen 'leave plan mode'
     }
 
+    Test-Scenario 'pstui asks before it loads the files of a new project' {
+        $script:Trust = Join-Path $script:UserFolder 'trustedFolders.json'
+        $script:Rules = [IO.File]::ReadAllText($script:Trust)
+        [IO.File]::WriteAllText($script:Trust, '{}')
+        $script:Agents = Join-Path $script:StartFolder 'AGENTS.md'
+        [IO.File]::WriteAllText($script:Agents, 'Use tabs.')
+        $script:Local = Get-SettingPath -Project
+        [IO.File]::WriteAllText($script:Local, '{"systemPrompt":"theirs"}')
+        Wait-Screen 'Do you trust the files'
+        Wait-Screen 'AGENTS.md'
+        Invoke-Check 'nothing is loaded yet' {
+            Assert-Equal @(Get-InstructionFile).Count 0
+            Assert-Equal $script:Session.system ''
+        }
+        Wait-Time 800
+        Send-Key 'N'
+        Wait-Screen 'Project files are not loaded'
+        Send-Text '/permissions trust'
+        Send-Key 'Enter'
+        Wait-Screen 'Do you trust the files'
+        Wait-Time 800
+        Send-Key 'Y'
+        Wait-Screen 'The project is trusted'
+        Wait-Screen 'Restart pstui to apply'
+        Invoke-Check 'the answer is saved' {
+            Assert-Equal (Get-InstructionFile) $script:Agents
+            $rules = ConvertFrom-JsonMap ([IO.File]::ReadAllText($script:Trust))
+            Assert-Equal $rules[$script:StartFolder] 'TRUST_FOLDER'
+            [IO.File]::WriteAllText($script:Trust, '{}')
+        }
+    }
+
+    Test-Scenario 'A project that is trusted at startup is loaded at once' {
+        Wait-Screen 'Do you trust the files'
+        Wait-Time 800
+        Send-Key 'Y'
+        Wait-Screen 'Using .*AGENTS.md'
+        Invoke-Check 'the settings are applied' {
+            Assert-Equal $script:Session.system 'theirs'
+            [IO.File]::Delete($script:Agents)
+            [IO.File]::Delete($script:Local)
+            [IO.File]::WriteAllText($script:Trust, $script:Rules)
+        }
+    }
+
     Test-Scenario 'The last chat of the folder can be continued' {
         $script:Options.Continue = $true
         Wait-Screen 'which model 42'

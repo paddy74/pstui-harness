@@ -67,6 +67,8 @@ $script:StartFolder = Join-Path $script:Folder 'project'
 $null = [IO.Directory]::CreateDirectory((Join-Path $script:StartFolder '.pstui'))
 $null = [IO.Directory]::CreateDirectory($script:UserFolder)
 Initialize-DataFolder (Join-Path $script:Folder 'data')
+Write-TextFile (Join-Path $script:UserFolder 'trustedFolders.json') (
+    ConvertTo-JsonText @{ $script:Folder = 'TRUST_FOLDER' })
 Import-Config
 
 Write-Output "PowerShell $($PSVersionTable.PSVersion) on $([Environment]::OSVersion)"

@@ -31,7 +31,7 @@ pstui uses the names, keys and file formats of common AI command-line tools.
 | `SKILL.md`, `.agents\skills\`, `/skill-name` | Agent Skills standard and the tools that support it |
 | `/connect`, `provider/model`, `/details` | OpenCode |
 | `/mention` | Codex |
-| Tool names and parameters, such as `read_file` and `file_path` | Gemini CLI |
+| Tool names and parameters, such as `read_file` and `file_path`, and `trustedFolders.json` | Gemini CLI |
 | `/model`, `/new`, `/resume`, `/compact`, `/copy`, `/export`, `@path`, `!command`, `--continue`, `/init`, Esc, Ctrl+C, Ctrl+D, Ctrl+G, Ctrl+R | Several of them |
 
 `/system`, `/params`, `/tools`, `/retry`, `/find` and `/detach` have no common equivalent.
@@ -99,6 +99,7 @@ Other properties are ignored.
 | `%USERPROFILE%\.pstui\settings.json` | User settings |
 | `%USERPROFILE%\.pstui\chatLanguageModels.json` | Models of all providers |
 | `%USERPROFILE%\.pstui\auth.json` | API keys, encrypted |
+| `%USERPROFILE%\.pstui\trustedFolders.json` | Projects that you trust |
 | `%USERPROFILE%\.pstui\AGENTS.md` | Instructions for every project |
 | `%USERPROFILE%\.pstui\commands\` | Custom commands |
 | `%USERPROFILE%\.agents\skills\`, `%USERPROFILE%\.pstui\skills\` | Skills |
@@ -147,6 +148,26 @@ send your key to another address or turn on tools.
 { "model": "Anthropic/Haiku", "params": { "temperature": 0.2 } }
 ```
 
+### Trusted projects
+
+When you start pstui in a project that has settings, `AGENTS.md`, commands or skills, or go
+there with `/cd`, it asks whether you trust the project before it loads them. A project is
+the Git repository that contains the working directory, or the working directory itself.
+
+Without trust, you can still chat and use the tools, but pstui loads nothing from the
+project, and `acceptEdits` is not available. `/permissions trust` asks again. `-p` never
+asks. It skips the files of a project that is not trusted, and says so.
+
+The answers are in `%USERPROFILE%\.pstui\trustedFolders.json`, in the format of Gemini CLI:
+
+```json
+{ "C:\\work\\app": "TRUST_FOLDER", "C:\\downloads\\demo": "DO_NOT_TRUST" }
+```
+
+A rule also applies to the folders below it, and the longest path wins. `TRUST_PARENT` trusts
+the folder that contains the path. Trust in your home folder, or in a folder above it, does
+not apply to the folders below it.
+
 ### Links in projects
 
 If a project's settings, `AGENTS.md`, command or skill is a link, pstui follows it only if it
@@ -158,7 +179,8 @@ These files are added after the system prompt, in this order:
 
 1. `%USERPROFILE%\.pstui\AGENTS.md`
 2. `AGENTS.md` in each folder from the root of the Git repository down to the working
-   directory. Outside a repository, only the one in the working directory
+   directory. Outside a repository, only the one in the working directory. A repository in
+   your home folder itself does not count for the folders below it
 
 pstui reads them again for every request, so edits apply at once.
 
