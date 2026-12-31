@@ -537,6 +537,13 @@ Test-Case 'The command list removes control codes from descriptions' {
     Assert-Equal $text.Contains([string][char]7) $false
 }
 
+Test-Case 'Only quotes around a whole front matter value are removed' {
+    $text = "---`na: Handle `"foo`"`nb: `"Say \`"hi\`"`"`nc: 'it''s'`nd: 'a' or 'b'`n---`nx"
+    $fields = (Read-FrontMatter $text).Fields
+    $found = @('a', 'b', 'c', 'd' | ForEach-Object { $fields[$_] })
+    Assert-Equal $found @('Handle "foo"', 'Say "hi"', "it's", "'a' or 'b'")
+}
+
 Test-Case 'Skills are found, listed and read from their folders' {
     $write = {
         param($parent, $name, $fields)

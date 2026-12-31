@@ -6399,7 +6399,12 @@ function Read-FrontMatter {
             }
         }
         foreach ($name in @($fields.get_Keys())) {
-            $fields[$name] = $fields[$name].Trim('"', "'")
+            if ($fields[$name] -match '^"((?:[^"\\]|\\.)*)"$') {
+                $fields[$name] = $Matches[1] -replace '\\(["\\])', '$1'
+            }
+            elseif ($fields[$name] -match "^'((?:[^']|'')*)'$") {
+                $fields[$name] = $Matches[1].Replace("''", "'")
+            }
         }
     }
     return @{ Fields = $fields; Body = $body.Trim() }
