@@ -338,6 +338,8 @@ Test-Case 'Files are found newest first, without env files and dependencies' {
     [IO.File]::WriteAllText((Join-Path $root '[id].ts'), 'x')
     Assert-Equal (Find-File '[id].ts' $root $false).Replace('\', '/') 'find/[id].ts'
     Assert-Equal (Find-File '*.none' $root $false) 'No files found.'
+    $match = Search-FileContent 'x' (Join-Path $root 'sub') ''
+    Assert-Equal $match.Replace('\', '/') 'find/sub/new.txt:1: x'
 }
 
 Test-Case 'Settings follow precedence and only app changes are saved' {

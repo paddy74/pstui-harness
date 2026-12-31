@@ -4588,6 +4588,17 @@ function Get-RelativePath {
     return $Path.Substring($Folder.TrimEnd($trim).Length + 1)
 }
 
+function Get-ResultPath {
+    <#
+    .SYNOPSIS
+    Returns a found path in the form that the file tools resolve to the same file.
+    #>
+    [OutputType([string])]
+    param([string]$Path)
+    if (-not (Test-InsideFolder $Path $script:UI.Workspace)) { return $Path }
+    return Get-RelativePath $Path $script:UI.Workspace
+}
+
 function ConvertTo-GlobRegex {
     <#
     .SYNOPSIS
@@ -4641,15 +4652,8 @@ function Find-File {
         if ($regex.IsMatch($name)) { $files.Add($File) }
     }
     if ($files.Count -eq 0) { return (@('No files found.') + $notes) -join "`n" }
-    $workspace = $script:UI.Workspace
     $lines = @($files | Sort-Object LastWriteTimeUtc -Descending |
-            Select-Object -First 200 | ForEach-Object {
-                # The other tools resolve relative paths against the working directory.
-                if (Test-InsideFolder $_.FullName $workspace) {
-                    Get-RelativePath $_.FullName $workspace
-                }
-                else { $_.FullName }
-            })
+            Select-Object -First 200 | ForEach-Object { Get-ResultPath $_.FullName })
     if ($files.Count -gt 200) { $lines += ".. $($files.Count - 200) more files" }
     return ($lines + $notes) -join "`n"
 }
@@ -4665,7 +4669,7 @@ function Search-FileContent {
         param($File)
         if ($File.Length -gt $script:MaxTextBytes) { return }
         if ($File.Name -notlike $Include) { return }
-        Add-FileMatch $found $regex $File $Path
+        Add-FileMatch $found $regex $File
         if ($found.Count -ge 200) { $found.Add('.. stopped at 200 matches'); $true }
     }
     if ($found.Count -eq 0) { return 'No matches.' }
@@ -4677,15 +4681,14 @@ function Add-FileMatch {
     param(
         [Collections.Generic.List[string]]$Found,
         [regex]$Regex,
-        [IO.FileInfo]$File,
-        [string]$Root
+        [IO.FileInfo]$File
     )
+    $name = Get-ResultPath $File.FullName
     try { $bytes = [IO.File]::ReadAllBytes($File.FullName) }
-    catch { $Found.Add("$($File.Name): $(Get-ExceptionText $_.Exception)"); return }
+    catch { $Found.Add("${name}: $(Get-ExceptionText $_.Exception)"); return }
     if (Test-BinaryContent $bytes) { return }
     $text = $script:Utf8.GetString($bytes)
     if (-not $Regex.IsMatch($text)) { return }
-    $name = Get-RelativePath $File.FullName $Root
     $number = 0
     foreach ($line in $text.Split([char]10)) {
         $number++
