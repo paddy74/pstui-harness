@@ -27,7 +27,7 @@ pstui uses the names, keys and file formats of common AI command-line tools.
 | `AGENTS.md` | Codex, OpenCode |
 | `settings.json` for the user and the project, `-Settings`, `-SystemPrompt`, `-p` | Claude Code |
 | `auth.json` for saved keys | Codex, OpenCode |
-| `commands\*.md`, `$ARGUMENTS`, `/permissions`, `acceptEdits`, `/effort` | Claude Code |
+| `commands\*.md`, `$ARGUMENTS`, `/permissions`, `acceptEdits`, `/plan`, `/effort` | Claude Code |
 | `SKILL.md`, `.agents\skills\`, `/skill-name` | Agent Skills standard and the tools that support it |
 | `/connect`, `provider/model`, `/details` | OpenCode |
 | `/mention` | Codex |
@@ -235,16 +235,22 @@ cannot forward the key to another host.
 
 `/tools` lets the model use files and commands. Tools are off by default.
 
-| Action | `default` | `acceptEdits` |
-|---|---|---|
-| List, find, read or search files in the working directory | Allowed | Allowed |
-| Write or edit in the working directory | Asks | Allowed |
-| Change files in `.git`, `.pstui` or `.vscode` | Asks | Asks |
-| Any path outside the working directory, any link, and any `.env*` file | Asks | Asks |
-| Run a PowerShell command | Asks | Asks |
+| Action | `default` | `acceptEdits` | `plan` |
+|---|---|---|---|
+| List, find, read or search files in the working directory | Allowed | Allowed | Allowed |
+| Write or edit in the working directory | Asks | Allowed | No |
+| Change files in `.git`, `.pstui` or `.vscode` | Asks | Asks | No |
+| Read a path outside the working directory, any link, or any `.env*` file | Asks | Asks | Asks |
+| Change a path outside the working directory, any link, or any `.env*` file | Asks | Asks | No |
+| Run a PowerShell command | Asks | Asks | No |
 
 Shift+Tab or `/permissions` switches the mode. It returns to `default` on exit and after
 `/cd`.
+
+`/plan <prompt>` switches to `plan` and sends the prompt. When the plan is ready, pstui
+shows it. Y starts the work in `default`, A starts it in `acceptEdits`, and N stays in
+`plan`, so that you can say what to change. If the model writes the plan as a normal reply,
+leave the mode with Shift+Tab and tell it to start.
 
 Searches skip `.env*` files, the file given with `-EnvFile`, links, and folders such as
 `node_modules`, `bin` and `obj`.

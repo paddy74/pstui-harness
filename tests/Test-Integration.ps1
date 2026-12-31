@@ -564,6 +564,33 @@ try {
         }
     }
 
+    Test-Scenario '/plan shows a plan that can be refused and started' {
+        Send-Text '/plan make a plan'
+        Send-Key 'Enter'
+        Wait-Screen 'Start this plan'
+        Wait-Screen 'tools on, plan mode'
+        Wait-Time 800
+        Send-Key 'N'
+        Wait-Screen 'Turn stopped'
+        Wait-Screen '1\. Add a test'
+        Send-Text 'make a plan again'
+        Send-Key 'Enter'
+        Wait-Screen 'Start this plan'
+        Wait-Time 800
+        Send-Key 'Y'
+        Wait-Screen 'The command result arrived'
+        Wait-Screen '(?m)^ (Ready|Done)'
+        Invoke-Check 'plan mode is off' {
+            Assert-Equal $script:UI.PermissionMode 'default'
+            [IO.File]::Delete((Get-SessionPath $script:Session.id))
+        }
+        Send-Key 'Shift+Tab', 'Shift+Tab'
+        Wait-Screen 'tools on, plan mode'
+        Send-Text '/init'
+        Send-Key 'Enter'
+        Wait-Screen 'leave plan mode'
+    }
+
     Test-Scenario 'The last chat of the folder can be continued' {
         $script:Options.Continue = $true
         Wait-Screen 'which model 42'

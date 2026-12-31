@@ -114,7 +114,9 @@ function Write-ChatReply {
     $wantsPing = ($last.role -eq 'user' -and $prompt -match 'ping')
     $wantsFile = ($last.role -eq 'user' -and $prompt -match 'Create AGENTS.md')
     $wantsSkill = ($last.role -eq 'user' -and $prompt -match 'use a skill')
-    if (($wantsPing -or $wantsFile -or $wantsSkill) -and $request.tools) {
+    $wantsPlan = ($last.role -eq 'user' -and $prompt -match 'make a plan')
+    $wantsTool = $wantsPing -or $wantsFile -or $wantsSkill -or $wantsPlan
+    if ($wantsTool -and $request.tools) {
         $name = 'run_shell_command'
         $values = @{ command = $script:Command }
         if ($wantsFile) {
@@ -122,6 +124,10 @@ function Write-ChatReply {
             $values = @{ file_path = 'AGENTS.md'; content = 'Run the tests.' }
         }
         if ($wantsSkill) { $name = 'activate_skill'; $values = @{ name = 'greet' } }
+        if ($wantsPlan) {
+            $name = 'exit_plan_mode'
+            $values = @{ plan = "# Steps`n`n1. Add a **test**" }
+        }
         $arguments = ConvertTo-Json -InputObject $values -Compress
         $function = @{ name = $name; arguments = $arguments }
         $call = @{ index = 0; id = 'call_1'; type = 'function'; function = $function }

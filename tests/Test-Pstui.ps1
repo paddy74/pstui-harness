@@ -580,6 +580,41 @@ Test-Case 'Accepted edits still ask for commands and special folders' {
     finally { $script:UI.PermissionMode = 'default' }
 }
 
+Test-Case 'Plan mode only reads until the plan is approved' {
+    $script:Answer = 'N'
+    function Show-Panel { return $script:Answer }
+    $call = {
+        param($name, $arguments)
+        $json = ConvertTo-JsonText $arguments
+        Invoke-ToolCall @{ id = '1'; function = @{ name = $name; arguments = $json } }
+    }
+    $path = Join-Path $workspace 'planned.txt'
+    $write = [ordered]@{ file_path = $path; content = 'x' }
+    $plan = [ordered]@{ plan = '# Steps' }
+    try {
+        $script:UI.Width = 80
+        $script:UI.PermissionMode = 'plan'
+        Assert-Equal ((Get-ActiveTool | ForEach-Object { $_.Name }) -join ' ') `
+            'list_directory read_file glob grep_search exit_plan_mode'
+        $script:Answer = 'Y'
+        foreach ($name in 'write_file', 'run_shell_command') {
+            $text = (& $call $name $write).Text
+            Assert-Equal $text.StartsWith('Error: This tool is not available') $true
+        }
+        Assert-Equal ([IO.File]::Exists($path)) $false
+        $script:Answer = 'N'
+        Assert-Equal (& $call 'exit_plan_mode' $plan).Stop $true
+        Assert-Equal $script:UI.PermissionMode 'plan'
+        $script:Answer = 'A'
+        Assert-Equal (& $call 'exit_plan_mode' $plan).Stop $false
+        Assert-Equal $script:UI.PermissionMode 'acceptEdits'
+        $script:UI.PermissionMode = 'default'
+        $text = (& $call 'exit_plan_mode' $plan).Text
+        Assert-Equal $text.StartsWith('Error: This tool is not available') $true
+    }
+    finally { $script:UI.PermissionMode = 'default' }
+}
+
 Test-Case 'AGENTS.md of the working directory joins the system prompt' {
     $path = Join-Path $workspace 'AGENTS.md'
     [IO.File]::WriteAllText($path, "Use tabs.`n")
