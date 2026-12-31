@@ -576,6 +576,10 @@ Test-Case 'Skills are found, listed and read from their folders' {
     $session = New-Session
     $session.messages.Add((New-Message 'user' $text))
     Assert-Equal (Get-SkillContent $session) $text
+    Assert-Equal (Get-SkillContent $session $session.messages[0]) ''
+    Assert-Equal ((Get-SkillContent $session $null 100).Length -lt 160) $true
+    $session.messages[0].shell = 'type notes.txt'
+    Assert-Equal (Get-SkillContent $session) ''
     $script:UI.SkillFolders.Clear()
     foreach ($parent in $script:UserFolder, $script:AgentsFolder,
         (Join-Path $workspace '.agents'), (Join-Path $workspace '.pstui')) {

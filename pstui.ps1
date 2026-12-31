@@ -5447,7 +5447,8 @@ function Complete-Compaction {
     $title = $script:Session.title -replace ' \(compacted\)$', ''
     $next.title = "$title (compacted)"
     $text = "Summary of our earlier conversation:`n`n$($net.Message.content)"
-    $skills = Get-SkillContent $script:Session
+    $limit = [long](Get-Provider).max_input
+    $skills = Get-SkillContent $script:Session $prompt $limit
     if ($skills) { $text += "`n`nSkills in use:`n`n$skills" }
     if ($resume -and -not $prompt) { $text += "`n`nContinue the task from here." }
     $next.messages.Add((New-Message 'user' $text))
@@ -6276,6 +6277,8 @@ function Get-SkillText {
     [OutputType([string])]
     param([hashtable]$Skill, [string]$Argument)
     $body = (Read-FrontMatter (Read-TextContent $Skill.Path)).Body
+    # Get-SkillContent looks for the closing tag.
+    $body = $body.Replace('</skill_content>', '&lt;/skill_content>')
     [void]$script:UI.SkillFolders.Add($Skill.Folder)
     $files = [Collections.Generic.List[string]]::new()
     $notes = [Collections.Generic.List[string]]::new()
@@ -6299,20 +6302,32 @@ function Get-SkillContent {
     <#
     .SYNOPSIS
     Returns the skill instructions in a chat, so that a summary does not lose them.
+
+    .DESCRIPTION
+    Leaves out the skills in Prompt, which follows the summary. The result takes at most
+    about a quarter of the model's input limit: that many characters, four per token.
     #>
     [OutputType([string])]
-    param([Collections.IDictionary]$Session)
+    param(
+        [Collections.IDictionary]$Session,
+        [Collections.IDictionary]$Prompt,
+        [long]$InputLimit
+    )
     $found = [ordered]@{}
+    $kept = if ($Prompt) { [string]$Prompt.content } else { '' }
     $pattern = '(?s)<skill_content name="([^"]+)">.*?</skill_content>'
     foreach ($message in $Session.messages) {
-        if ($message.role -ne 'user' -and $message['name'] -ne 'activate_skill') {
-            continue
-        }
+        $typed = $message.role -eq 'user' -and -not $message['shell']
+        if (-not $typed -and $message['name'] -ne 'activate_skill') { continue }
         foreach ($match in [regex]::Matches([string]$message.content, $pattern)) {
-            $found[$match.Groups[1].Value] = $match.Value
+            $name = $match.Groups[1].Value
+            if ($kept.Contains("<skill_content name=`"$name`">")) { continue }
+            $found[$name] = $match.Value
         }
     }
-    return @($found.get_Values()) -join "`n`n"
+    $text = @($found.get_Values()) -join "`n`n"
+    if ($InputLimit -le 0 -or $InputLimit -ge $text.Length) { return $text }
+    return Limit-ToolOutput $text $InputLimit
 }
 
 function Invoke-Skill {
