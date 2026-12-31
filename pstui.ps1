@@ -3745,7 +3745,7 @@ function Step-App {
         $ui.IdleTicks++
         if ($ui.IdleTicks % 5 -ne 0) {
             $ui.Slept = $true
-            [Threading.Thread]::Sleep($(if ($ui.IdleTicks -lt 100) { 20 } else { 40 }))
+            [Threading.Thread]::Sleep(20)
             return $null
         }
     }
