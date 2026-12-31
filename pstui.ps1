@@ -4360,6 +4360,10 @@ $script:Tools = @(
             $note = 'The model gets the instructions of this skill, and can read the ' +
             "files in its folder without asking until exit: $($skill.Folder)"
             Add-PlainText $Lines $note $Width '' 0 $script:Theme.dim
+            if (Test-Link ([IO.DirectoryInfo]::new($skill.Folder))) {
+                $note = "The folder is a link to $(Get-LinkTarget $skill.Folder)"
+                Add-PlainText $Lines $note $Width '' 0 $script:Theme.warn
+            }
         }
         Run = {
             param($Arguments)
@@ -4422,6 +4426,56 @@ function Test-Link {
     }
     $type = (Get-Item -LiteralPath $Entry.FullName -Force).LinkType
     return ($type -in 'SymbolicLink', 'Junction')
+}
+
+function Get-LinkTarget {
+    [OutputType([string])]
+    param([string]$Path)
+    # Windows PowerShell returns a list.
+    $target = [string]@((Get-Item -LiteralPath $Path -Force).Target)[0]
+    if (-not [IO.Path]::IsPathRooted($target)) {
+        $target = Join-Path ([IO.Path]::GetDirectoryName($Path)) $target
+    }
+    return [IO.Path]::GetFullPath($target)
+}
+
+function Resolve-LinkPath {
+    <#
+    .SYNOPSIS
+    Follows the links in a path below a folder. Throws if one leads out of the folder.
+
+    .DESCRIPTION
+    Targets outside the folder are not opened, because a network target would get the
+    user's Windows credentials.
+    #>
+    [OutputType([string])]
+    param([string]$Path, [string]$Folder)
+    $rest = [Collections.Generic.Queue[string]]::new()
+    $split = [char[]]'\/'
+    $parts = (Get-RelativePath $Path $Folder).Split($split)
+    $parts | ForEach-Object { $rest.Enqueue($_) }
+    $current = $Folder
+    $links = 0
+    while ($rest.Count -gt 0) {
+        $current = Join-Path $current $rest.Dequeue()
+        $entry = [IO.DirectoryInfo]::new($current)
+        if (-not $entry.Exists) { $entry = [IO.FileInfo]::new($current) }
+        if (-not $entry.Exists -or -not (Test-Link $entry)) { continue }
+        $target = Get-LinkTarget $current
+        if (-not (Test-InsideFolder $target $Folder)) {
+            throw 'It is a link that leads out of the project.'
+        }
+        $links++
+        if ($links -gt 20) { throw 'It has too many links.' }
+        $current = $Folder
+        $trim = $target.TrimEnd($split)
+        if ($trim.Length -le $Folder.TrimEnd($split).Length) { continue }
+        # The target can contain links too.
+        $parts = @((Get-RelativePath $trim $Folder).Split($split)) + $rest.ToArray()
+        $rest.Clear()
+        $parts | ForEach-Object { $rest.Enqueue($_) }
+    }
+    return $current
 }
 
 function Test-EnvFile {
@@ -6122,33 +6176,46 @@ function Update-Skill {
     <#
     .SYNOPSIS
     Finds skills: folders with a SKILL.md. The last one of a name wins.
+
+    .DESCRIPTION
+    A project's files are not trusted, so its links must not lead out of the project.
     #>
     [OutputType([void])]
     param()
     $found = [ordered]@{}
-    $problems = [Collections.Generic.List[string]]::new()
+    $script:SkillProblems = @()
     $project = Get-WorkingFolder
-    $parents = $script:UserFolder, $script:AgentsFolder,
-    (Join-Path $project '.pstui'), (Join-Path $project '.agents')
-    foreach ($parent in $parents) {
+    $user = $script:UserFolder, $script:AgentsFolder
+    $own = (Join-Path $project '.pstui'), (Join-Path $project '.agents')
+    foreach ($parent in $user + @($own | Where-Object { $_ -notin $user })) {
+        $inside = if ($parent -in $user) { '' } else { $project }
         $root = Join-Path $parent 'skills'
-        if (-not [IO.Directory]::Exists($root)) { continue }
-        foreach ($folder in [IO.Directory]::GetDirectories($root) | Sort-Object) {
+        try {
+            if ($inside) { $root = Resolve-LinkPath $root $inside }
+            if (-not [IO.Directory]::Exists($root)) { continue }
+            $folders = [IO.Directory]::GetDirectories($root) | Sort-Object
+        }
+        catch { Add-SkillProblem $root $_.Exception; continue }
+        foreach ($folder in $folders) {
             $path = Join-Path $folder 'SKILL.md'
-            if (-not [IO.File]::Exists($path)) { continue }
             try {
+                if ($inside) { $path = Resolve-LinkPath $path $inside }
+                if (-not [IO.File]::Exists($path)) { continue }
                 $skill = ConvertTo-Skill $path
                 $found[$skill.Name] = $skill
             }
-            catch {
-                $problem = "$path was skipped. $(Get-ExceptionText $_.Exception)"
-                $problems.Add($problem)
-                Write-AppLog 'skill.skipped' $problem
-            }
+            catch { Add-SkillProblem $path $_.Exception }
         }
     }
     $script:Skills = @($found.get_Values())
-    $script:SkillProblems = $problems.ToArray()
+}
+
+function Add-SkillProblem {
+    [OutputType([void])]
+    param([string]$Path, [Exception]$Exception)
+    $problem = "$Path was skipped. $(Get-ExceptionText $Exception)"
+    $script:SkillProblems += $problem
+    Write-AppLog 'skill.skipped' $problem
 }
 
 function ConvertTo-Skill {

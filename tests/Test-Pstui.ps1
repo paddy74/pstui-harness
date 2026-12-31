@@ -571,6 +571,51 @@ Test-Case 'Skills are found, listed and read from their folders' {
     $script:CustomCommands = @()
 }
 
+Test-Case 'Links of project skills must stay in the project' {
+    $link = {
+        param($path, $target)
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        # Junctions need no elevation, but exist only on Windows.
+        $windows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+        $type = if ($windows) { 'Junction' } else { 'SymbolicLink' }
+        $null = New-Item -ItemType $type -Path $path -Value $target
+    }
+    $make = {
+        param($folder)
+        $null = [IO.Directory]::CreateDirectory($folder)
+        $name = [IO.Path]::GetFileName($folder)
+        $text = "---`nname: $name`ndescription: d`n---`nx"
+        [IO.File]::WriteAllText((Join-Path $folder 'SKILL.md'), $text)
+        $folder
+    }
+    $root = Join-Path $script:Folder 'linked'
+    $project = Join-Path $root 'project'
+    $inner = & $make (Join-Path $project 'tools/inner')
+    $outer = & $make (Join-Path $root 'outer')
+    $mine = & $make (Join-Path $root 'mine')
+    $skills = Join-Path $project '.agents/skills'
+    & $link (Join-Path $skills 'a') $inner
+    & $link (Join-Path $skills 'b') $outer
+    & $link (Join-Path $project '.pstui') $root
+    & $link (Join-Path $script:AgentsFolder 'skills/mine') $mine
+    $script:UI.Workspace = $project
+    try {
+        Update-Skill
+        Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('mine', 'inner')
+        Assert-Equal $script:Skills[1].Folder ([IO.Path]::GetFullPath($inner))
+        Assert-Equal $script:SkillProblems.Count 2
+        Assert-Equal ($script:SkillProblems -match 'leads out of').Count 2
+    }
+    finally {
+        $script:UI.Workspace = $workspace
+        foreach ($path in "$skills/a", "$skills/b", "$project/.pstui",
+            (Join-Path $script:AgentsFolder 'skills/mine')) {
+            [IO.Directory]::Delete($path)
+        }
+        Update-Skill
+    }
+}
+
 Test-Case 'Accepted edits still ask for commands and special folders' {
     function Show-Panel {
         <#
