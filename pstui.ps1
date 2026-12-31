@@ -3313,6 +3313,7 @@ function New-UiState {
         Running = $true; Width = 0; Height = 0; Dirty = $true
         Lines = [Collections.Generic.List[string]]::new()
         StaticCount = 0; Views = @{}; Rebuild = $true
+        Older = 0; Place = $null
         Top = 0; Follow = $true; PageRows = 10
         ReflowAt = [DateTime]::MaxValue
         Previous = @(); LastDraw = [DateTime]::MinValue; LastLive = [DateTime]::MinValue
@@ -3424,9 +3425,7 @@ function Update-WindowSize {
     if ($width -eq $ui.Width -and $height -eq $ui.Height) {
         if ($ui.ReflowAt -gt $now) { return }
         $ui.ReflowAt = [DateTime]::MaxValue
-        $ui.Views.Clear()
-        $ui.Rebuild = $true
-        $ui.Live = $null
+        Clear-View
         return
     }
     if ($width -ne $ui.Width) {
@@ -3440,23 +3439,115 @@ function Update-WindowSize {
 }
 
 function Update-Transcript {
+    <#
+    .SYNOPSIS
+    Shows the end of the chat. Step-App adds the older messages while it waits.
+    #>
     [OutputType([void])]
     param()
     $ui = $script:UI
+    $place = if ($ui.Place) { $ui.Place } else { Get-ViewPlace }
+    $ui.Place = $null
     $ui.Lines.Clear()
-    $width = $ui.Width - 2
-    foreach ($message in $script:Session.messages) {
-        $id = $message['_id']
-        if (-not $ui.Views.ContainsKey($id)) {
-            $details = [bool]$script:Config.verbose
-            $ui.Views[$id] = New-MessageView $message $width $details
-        }
-        $ui.Lines.AddRange($ui.Views[$id])
-    }
-    $ui.StaticCount = $ui.Lines.Count
+    $ui.StaticCount = 0
+    $ui.Older = $script:Session.messages.Count
+    Add-OlderView (2 * $ui.Height) $(if ($place) { $place.Id } else { 0 })
+    if ($place) { Set-ViewPlace $place }
     $ui.Rebuild = $false
     $ui.LiveVersion = -1
     $ui.Dirty = $true
+}
+
+function Add-OlderView {
+    <#
+    .SYNOPSIS
+    Formats messages above the ones that are shown, for about 15 ms.
+
+    .DESCRIPTION
+    Continues for longer until it has the given number of rows and the message with the
+    given id, or, with All, until the whole chat is shown.
+    #>
+    [OutputType([void])]
+    param([int]$Rows, [int]$Id, [switch]$All)
+    $ui = $script:UI
+    $messages = $script:Session.messages
+    $width = $ui.Width - 2
+    $details = [bool]$script:Config.verbose
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $views = [Collections.Generic.Stack[object]]::new()
+    $added = 0
+    while ($ui.Older -gt 0) {
+        $message = $messages[$ui.Older - 1]
+        $key = $message['_id']
+        if (-not $ui.Views.ContainsKey($key)) {
+            $enough = (-not $All -and $added -ge $Rows -and -not $Id)
+            if ($enough -and $watch.ElapsedMilliseconds -ge 15) { break }
+            $ui.Views[$key] = New-MessageView $message $width $details
+        }
+        if ($key -eq $Id) { $Id = 0 }
+        $views.Push($ui.Views[$key])
+        $added += $ui.Views[$key].Count
+        $ui.Older--
+    }
+    $lines = [Collections.Generic.List[string]]::new($added)
+    foreach ($view in $views) { $lines.AddRange($view) }
+    $ui.Lines.InsertRange(0, $lines)
+    $ui.StaticCount += $added
+    $ui.Top += $added
+    if ($ui.FindRow -ge 0) { $ui.FindRow += $added }
+}
+
+function Clear-View {
+    <#
+    .SYNOPSIS
+    Formats all messages again, and keeps the place that the user scrolled to.
+    #>
+    [OutputType([void])]
+    param()
+    $ui = $script:UI
+    if (-not $ui.Place) { $ui.Place = Get-ViewPlace }
+    $ui.Views.Clear()
+    $ui.FindRow = -1
+    $ui.Live = $null
+    $ui.Rebuild = $true
+}
+
+function Get-ViewPlace {
+    <#
+    .SYNOPSIS
+    Returns the message in the top row and the row in it, or $null at the end.
+    #>
+    [OutputType([hashtable])]
+    param()
+    $ui = $script:UI
+    if ($ui.Follow) { return $null }
+    $messages = $script:Session.messages
+    $row = 0
+    for ($i = $ui.Older; $i -lt $messages.Count; $i++) {
+        $view = $ui.Views[$messages[$i]['_id']]
+        if (-not $view) { return $null }
+        if ($ui.Top -lt $row + $view.Count) {
+            return @{ Id = $messages[$i]['_id']; Offset = $ui.Top - $row }
+        }
+        $row += $view.Count
+    }
+    return $null
+}
+
+function Set-ViewPlace {
+    [OutputType([void])]
+    param([hashtable]$Place)
+    $ui = $script:UI
+    $messages = $script:Session.messages
+    $row = 0
+    for ($i = $ui.Older; $i -lt $messages.Count; $i++) {
+        $count = $ui.Views[$messages[$i]['_id']].Count
+        if ($messages[$i]['_id'] -eq $Place.Id) {
+            $ui.Top = $row + [Math]::Max(0, [Math]::Min($Place.Offset, $count - 1))
+            return
+        }
+        $row += $count
+    }
 }
 
 function Update-LiveView {
@@ -3740,7 +3831,8 @@ function Step-App {
     $ui = $script:UI
     $busy = ($script:Net.State -ne 'Idle' -or $ui.Activity)
     $waiting = ($ui.Pushback.Count -gt 0 -or (Test-KeyWaiting))
-    if (-not $busy -and -not $waiting -and -not $ui.Dirty -and -not $ui.Rebuild) {
+    $draw = ($ui.Dirty -or $ui.Rebuild -or $ui.Older -gt 0)
+    if (-not $busy -and -not $waiting -and -not $draw) {
         # Most idle ticks stop here, which keeps idle CPU use low.
         $ui.IdleTicks++
         if ($ui.IdleTicks % 5 -ne 0) {
@@ -3782,7 +3874,9 @@ function Step-App {
     $ui.Slept = $true
     $net = $script:Net
     $more = ($net.State -eq 'Streaming' -and $net.LineTask.IsCompleted)
-    if (-not $more) { [Threading.Thread]::Sleep(10) }
+    if ($more) { return $null }
+    if ($ui.Older -gt 0 -and -not $ui.Rebuild) { Add-OlderView }
+    else { [Threading.Thread]::Sleep(10) }
     return $null
 }
 
@@ -5570,6 +5664,7 @@ function Open-Session {
     $script:Session = $Session
     $ui = $script:UI
     $ui.Views.Clear()
+    $ui.Place = $null
     $ui.PendingTools = $null
     $ui.FindRow = -1
     $ui.Follow = $true
@@ -6307,6 +6402,7 @@ function Find-Text {
     $ui = $script:UI
     if (-not $Text) { $Text = Read-InputLine 'Find in chat' 'Text' $ui.FindText }
     if (-not $Text) { $ui.FindRow = -1; $ui.Dirty = $true; return }
+    Add-OlderView -All
     $count = $ui.Lines.Count
     $start = $count
     if ($Text -eq $ui.FindText -and $ui.FindRow -ge 0) { $start = $ui.FindRow }
@@ -6838,9 +6934,7 @@ function Select-Theme {
     $script:Config.theme = ConvertTo-SettingValue 'theme' $Name
     Export-Config
     Set-Theme $Name
-    $script:UI.Views.Clear()
-    $script:UI.Live = $null
-    $script:UI.Rebuild = $true
+    Clear-View
 }
 
 function Switch-Detail {
@@ -6848,8 +6942,7 @@ function Switch-Detail {
     param()
     $script:Config.verbose = -not [bool]$script:Config.verbose
     Export-Config
-    $script:UI.Views.Clear()
-    $script:UI.Rebuild = $true
+    Clear-View
     $state = if ($script:Config.verbose) { 'shown' } else { 'hidden' }
     Set-Notice "Reasoning and full tool output $state"
 }
@@ -7446,7 +7539,7 @@ $script:KeyBindings = @(
         Action = { Move-View (1 - $script:UI.PageRows) } }
     @{ Keys = 'PageDown'; Action = { Move-View ($script:UI.PageRows - 1) } }
     @{ Keys = 'Ctrl+Home'; Label = 'Ctrl+Home / Ctrl+End'; Help = 'First / last line'
-        Action = { Move-View (-$script:UI.Lines.Count) } }
+        Action = { Add-OlderView -All; Move-View (-$script:UI.Lines.Count) } }
     @{ Keys = 'Ctrl+End'; Action = { Move-View $script:UI.Lines.Count } }
     @{ Keys = 'Ctrl+UpArrow'; Label = 'Ctrl+Up / Ctrl+Down'; Help = 'Scroll one line'
         Action = { Move-View -1 } }

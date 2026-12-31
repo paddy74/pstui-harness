@@ -524,6 +524,56 @@ Test-Case 'Command files become commands with arguments' {
     $script:CustomCommands = @()
 }
 
+Test-Case 'A long chat shows its end first and keeps the scroll place' {
+    $ui = $script:UI
+    $ui.Width = 80
+    $ui.Height = 24
+    $ui.PageRows = 20
+    $script:Session = New-Session
+    foreach ($i in 1..150) {
+        $text = "Message $i. " + ('some **bold** words ' * 40)
+        $script:Session.messages.Add((New-Message 'assistant' $text))
+    }
+    $all = { ($ui.Lines | Where-Object { $_ -match 'Message \d+\.' }).Count }
+    $top = {
+        $line = $ui.Lines[$ui.Top..($ui.Top + 30)] -match 'Message \d+\.'
+        [regex]::Match(@($line)[0], '\d+(?=\.)').Value
+    }
+    try {
+        $ui.Views.Clear()
+        Update-Transcript
+        Assert-Equal ($ui.Older -gt 0) $true
+        Assert-Equal $ui.Lines[$ui.Lines.Count - 1].Contains('bold') $true
+        Move-View -40
+        $seen = $ui.Lines[$ui.Top]
+        $place = & $top
+        while ($ui.Older -gt 0) { Add-OlderView }
+        Assert-Equal (& $all) 150
+        Assert-Equal $ui.StaticCount $ui.Lines.Count
+        Assert-Equal $ui.Lines[$ui.Top] $seen
+        $ui.Width = 50
+        Clear-View
+        Update-Transcript
+        Assert-Equal (& $top) $place
+        Add-OlderView -All
+        $ui.Top = 0
+        Clear-View
+        Update-Transcript
+        Assert-Equal $ui.Older 0
+        Assert-Equal $ui.Top 0
+        $ui.Follow = $true
+        Find-Text 'Message 2.'
+        Assert-Equal $ui.Lines[$ui.FindRow].Contains('Message 2.') $true
+    }
+    finally {
+        $ui.Follow = $true
+        $ui.FindRow = -1
+        $ui.Views.Clear()
+        $script:Session = New-Session
+        Update-Transcript
+    }
+}
+
 Test-Case 'The status row works without a model' {
     $message = New-Message 'assistant' 'hi'
     $message.usage = @{ input = 1200; output = 5 }
