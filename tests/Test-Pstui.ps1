@@ -681,6 +681,10 @@ Test-Case 'Tools are refused when off, and plan mode only reads' {
         Assert-Equal (& $call 'read_file' $read).Text.Contains('tools are off') $true
         $script:Config.toolsEnabled = $true
         Assert-Equal (& $call 'read_file' $read).Text "1`tsecret`n"
+        $script:Answer = 'Y'
+        $done = [ordered]@{ file_path = 'done.txt'; content = 'x' }
+        $target = Join-Path $workspace 'done.txt'
+        Assert-Equal (& $call 'write_file' $done).Text "Wrote $target"
         $script:UI.PermissionMode = 'plan'
         Assert-Equal ((Get-ActiveTool | ForEach-Object { $_.Name }) -join ' ') `
             'list_directory read_file glob grep_search exit_plan_mode'

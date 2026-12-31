@@ -4300,7 +4300,7 @@ $script:Tools = @(
         Run = {
             param($Arguments)
             Save-ToolFile $Arguments.file_path $Arguments.content
-            "Wrote $Arguments.file_path"
+            "Wrote $($Arguments.file_path)"
         }
     }
     @{
@@ -4320,7 +4320,7 @@ $script:Tools = @(
             $text = Read-TextContent $Arguments.file_path
             $new = Get-EditedText $text $Arguments.old_string $Arguments.new_string
             Save-ToolFile $Arguments.file_path $new
-            "Edited $Arguments.file_path"
+            "Edited $($Arguments.file_path)"
         }
     }
     @{
