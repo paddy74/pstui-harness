@@ -147,6 +147,11 @@ send your key to another address or turn on tools.
 { "model": "Anthropic/Haiku", "params": { "temperature": 0.2 } }
 ```
 
+### Links in projects
+
+If a project's settings, `AGENTS.md`, command or skill is a link, pstui follows it only if it
+stays in the project. It skips the others and shows a warning.
+
 ### AGENTS.md
 
 These files are added after the system prompt, in this order:
@@ -198,9 +203,8 @@ skill run as commands and always ask.
 skills and loads new ones. With `disable-model-invocation: true` in the front matter, only
 you can use the skill.
 
-Links in your own skill folders are followed. In a project, pstui follows a link only if it
-stays in the project, and `/skills` reports the others. To use such a skill, link it in
-`%USERPROFILE%\.agents\skills\`.
+Links in your own skill folders are followed. To use a skill from another place in every
+project, link it in `%USERPROFILE%\.agents\skills\`.
 
 If two skills have the same name, a project's skill wins over yours, and `.agents` wins over
 `.pstui`. A skill wins over a custom command. Built-in commands win over both.

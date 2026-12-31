@@ -557,7 +557,7 @@ Test-Case 'Skills are found, listed and read from their folders' {
     Assert-Equal @(Get-ActiveTool).Name.Contains('activate_skill') $false
     Update-CustomCommand
     Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('greet', 'manual')
-    Assert-Equal $script:SkillProblems.Count 1
+    Assert-Equal $script:LoadProblems.Count 1
     $catalog = Get-SkillCatalog
     $expected = '<name>greet</name><description>Greets: people &amp; dogs. Use for'
     Assert-Equal $catalog.Contains($expected) $true
@@ -618,14 +618,16 @@ Test-Case 'Links of project skills must stay in the project' {
     & $link (Join-Path $skills 'a') $inner
     & $link (Join-Path $skills 'b') $outer
     & $link (Join-Path $project '.pstui') $root
+    [IO.File]::WriteAllText((& $make (Join-Path $root 'commands')) + '/x.md', 'x')
     & $link (Join-Path $script:AgentsFolder 'skills/mine') $mine
     $script:UI.Workspace = $project
     try {
-        Update-Skill
+        Update-CustomCommand
         Assert-Equal @($script:Skills | ForEach-Object { $_.Name }) @('mine', 'inner')
         Assert-Equal $script:Skills[1].Folder ([IO.Path]::GetFullPath($inner))
-        Assert-Equal $script:SkillProblems.Count 2
-        Assert-Equal ($script:SkillProblems -match 'leads out of').Count 2
+        Assert-Equal $script:CustomCommands.Count 2
+        Assert-Equal $script:LoadProblems.Count 3
+        Assert-Equal ($script:LoadProblems -match 'leads out of').Count 3
     }
     finally {
         $script:UI.Workspace = $workspace
@@ -633,7 +635,8 @@ Test-Case 'Links of project skills must stay in the project' {
             (Join-Path $script:AgentsFolder 'skills/mine')) {
             [IO.Directory]::Delete($path)
         }
-        Update-Skill
+        Update-CustomCommand
+        $script:CustomCommands = @()
     }
 }
 
@@ -730,6 +733,22 @@ Test-Case 'AGENTS.md of the working directory joins the system prompt' {
     Assert-Equal $files @($path, (Join-Path $sub 'AGENTS.md'))
     [IO.File]::Delete($path)
     [IO.Directory]::Delete($sub, $true)
+}
+
+Test-Case 'A linked AGENTS.md is read only from the project' {
+    $outside = Join-Path $script:Folder 'outside.txt'
+    [IO.File]::WriteAllText($outside, 'secret')
+    [IO.File]::WriteAllText((Join-Path $workspace 'other.md'), 'Use tabs.')
+    $path = Join-Path $workspace 'AGENTS.md'
+    try { $null = New-Item -ItemType SymbolicLink -Path $path -Value 'other.md' }
+    catch { Write-Verbose 'Links to files need elevation on Windows.'; return }
+    $session = New-Session
+    Assert-Equal (Get-SystemText $session $false).Contains('Use tabs.') $true
+    [IO.File]::Delete($path)
+    $null = New-Item -ItemType SymbolicLink -Path $path -Value $outside
+    Assert-Equal (Get-SystemText $session $false) ''
+    [IO.File]::Delete($path)
+    $script:LoadProblems = @()
 }
 
 Test-Case 'Base URLs are validated' {

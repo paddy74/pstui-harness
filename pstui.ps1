@@ -190,7 +190,7 @@ $script:Models = @()
 $script:SavedKeys = [ordered]@{}
 $script:CustomCommands = @()
 $script:Skills = @()
-$script:SkillProblems = @()
+$script:LoadProblems = @()
 $script:PermissionModes = 'default', 'acceptEdits', 'plan'
 $script:Session = $null
 $script:Editor = $null
@@ -890,7 +890,17 @@ function Import-Config {
     $projectPath = Get-SettingPath -Project
     $user = Read-SettingFile $userPath
     $project = [ordered]@{}
-    if ($projectPath -ne $userPath) { $project = Read-SettingFile $projectPath }
+    if ($projectPath -ne $userPath) {
+        try {
+            $root = Get-ProjectFolder $script:StartFolder
+            $projectPath = Resolve-LinkPath $projectPath $root
+            $project = Read-SettingFile $projectPath
+        }
+        catch [InvalidOperationException] {
+            $reason = $_.Exception.Message
+            $script:SettingNotes.Add("$projectPath was skipped. $reason")
+        }
+    }
     $given = [ordered]@{}
     if ($file) {
         $file = Resolve-UserPath $file
@@ -4466,10 +4476,13 @@ function Resolve-LinkPath {
         if (-not $entry.Exists -or -not (Test-Link $entry)) { continue }
         $target = Get-LinkTarget $current
         if (-not (Test-InsideFolder $target $Folder)) {
-            throw 'It is a link that leads out of the project.'
+            throw [InvalidOperationException]::new(
+                'It is a link that leads out of the project.')
         }
         $links++
-        if ($links -gt 20) { throw 'It has too many links.' }
+        if ($links -gt 20) {
+            throw [InvalidOperationException]::new('It has too many links.')
+        }
         $current = $Folder
         $trim = $target.TrimEnd($split)
         if ($trim.Length -le $Folder.TrimEnd($split).Length) { continue }
@@ -5066,28 +5079,82 @@ function Get-WorkingFolder {
     return $script:StartFolder
 }
 
-function Get-InstructionFile {
+function Get-ProjectFolder {
     <#
     .SYNOPSIS
-    Lists the AGENTS.md files that apply: the user's, then from the root of the Git
-    repository down to the working directory.
+    Returns the root of the Git repository that a folder is in, or the folder itself.
+
+    .DESCRIPTION
+    A repository in the user's home folder does not count for the folders below it,
+    because most of them have nothing to do with it.
+    #>
+    [OutputType([string])]
+    param([string]$Folder = (Get-WorkingFolder))
+    $current = $Folder
+    while ($current -and ($current -eq $Folder -or -not (Test-HomeFolder $current))) {
+        $git = Join-Path $current '.git'
+        if ([IO.Directory]::Exists($git) -or [IO.File]::Exists($git)) {
+            return $current
+        }
+        $current = [IO.Path]::GetDirectoryName($current)
+    }
+    return $Folder
+}
+
+function Test-HomeFolder {
+    <#
+    .SYNOPSIS
+    Reports whether a folder is the user's home folder or contains it.
+    #>
+    [OutputType([bool])]
+    param([string]$Folder)
+    return Test-InsideFolder ([Environment]::GetFolderPath('UserProfile')) $Folder
+}
+
+function Get-InstructionPath {
+    <#
+    .SYNOPSIS
+    Lists where AGENTS.md can be, from the project folder to the working directory.
     #>
     [OutputType([string[]])]
     param()
     if (-not $script:Config.loadAgents) { return @() }
-    $folders = [Collections.Generic.List[string]]::new()
-    $start = Get-WorkingFolder
-    $current = $start
-    while ($current) {
-        $folders.Insert(0, $current)
-        $git = Join-Path $current '.git'
-        if ([IO.Directory]::Exists($git) -or [IO.File]::Exists($git)) { break }
+    $project = Get-ProjectFolder
+    $current = Get-WorkingFolder
+    $paths = [Collections.Generic.List[string]]::new()
+    while ($current -and $current -ne $project) {
+        $paths.Insert(0, (Join-Path $current 'AGENTS.md'))
         $current = [IO.Path]::GetDirectoryName($current)
     }
-    if (-not $current) { $folders.Clear(); $folders.Add($start) }
-    $folders.Insert(0, $script:UserFolder)
-    return @($folders | ForEach-Object { Join-Path $_ 'AGENTS.md' } |
-            Where-Object { [IO.File]::Exists($_) })
+    $paths.Insert(0, (Join-Path $project 'AGENTS.md'))
+    return $paths.ToArray()
+}
+
+function Get-InstructionFile {
+    <#
+    .SYNOPSIS
+    Lists the AGENTS.md files that apply: the user's, then the project's.
+    #>
+    [OutputType([string[]])]
+    param()
+    if (-not $script:Config.loadAgents) { return @() }
+    $files = @(Join-Path $script:UserFolder 'AGENTS.md')
+    $project = Get-ProjectFolder
+    foreach ($path in Get-InstructionPath) {
+        $files += Resolve-ProjectPath $path $project
+    }
+    return @($files | Where-Object { [IO.File]::Exists($_) })
+}
+
+function Resolve-ProjectPath {
+    <#
+    .SYNOPSIS
+    Follows the links in a project's path. Returns '' if one leads out of the project.
+    #>
+    [OutputType([string])]
+    param([string]$Path, [string]$Project)
+    try { return Resolve-LinkPath $Path $Project }
+    catch { Add-LoadProblem $Path $_.Exception; return '' }
 }
 
 function Get-ProjectInstruction {
@@ -6087,6 +6154,33 @@ function Find-Text {
     Set-Notice "Not found: $Text" 'warn'
 }
 
+function Get-ProjectConfigFolder {
+    <#
+    .SYNOPSIS
+    Lists the .pstui and .agents folders of the working directory, if not the user's.
+    #>
+    [OutputType([string[]])]
+    param()
+    foreach ($name in '.pstui', '.agents') {
+        $path = Join-Path (Get-WorkingFolder) $name
+        if ($path -notin $script:UserFolder, $script:AgentsFolder) { $path }
+    }
+}
+
+function Get-MarkdownFile {
+    [OutputType([string[]])]
+    param([string]$Folder, [bool]$SkipLinks)
+    foreach ($entry in [IO.DirectoryInfo]::new($Folder).GetFileSystemInfos()) {
+        if ($entry -isnot [IO.DirectoryInfo]) {
+            if ($entry.Extension -eq '.md') { $entry.FullName }
+        }
+        elseif ($SkipLinks -and (Test-Link $entry)) {
+            Add-LoadProblem $entry.FullName 'Linked command folders are not followed.'
+        }
+        else { Get-MarkdownFile $entry.FullName $SkipLinks }
+    }
+}
+
 function Update-CustomCommand {
     <#
     .SYNOPSIS
@@ -6094,22 +6188,32 @@ function Update-CustomCommand {
     #>
     [OutputType([void])]
     param()
+    $script:LoadProblems = @()
     $found = [ordered]@{}
-    $project = Join-Path (Get-WorkingFolder) '.pstui'
-    foreach ($folder in $script:UserFolder, $project) {
+    $project = Get-ProjectFolder
+    $own = @(Get-ProjectConfigFolder | Where-Object { $_ -like '*.pstui' })
+    foreach ($folder in @($script:UserFolder) + $own) {
+        $inside = $folder -ne $script:UserFolder
         $root = Join-Path $folder 'commands'
+        if ($inside) { $root = Resolve-ProjectPath $root $project }
         if (-not [IO.Directory]::Exists($root)) { continue }
-        $files = Get-ChildItem -LiteralPath $root -Filter '*.md' -Recurse -File
-        foreach ($file in $files) {
-            $name = $file.FullName.Substring($root.Length + 1) -replace '\.md$', ''
+        try { $paths = @(Get-MarkdownFile $root $inside | Sort-Object) }
+        catch { Add-LoadProblem $root $_.Exception; continue }
+        foreach ($path in $paths) {
+            $name = (Get-RelativePath $path $root) -replace '\.md$', ''
             $name = $name -replace '[\\/]', ':'
             if ($name -notmatch '^[\w.:-]+$') { continue }
-            $found[$name] = ConvertTo-CustomCommand $name $file.FullName
+            try {
+                if ($inside) { $path = Resolve-LinkPath $path $project }
+                $found[$name] = ConvertTo-CustomCommand $name $path
+            }
+            catch { Add-LoadProblem $path $_.Exception }
         }
     }
     Update-Skill
     foreach ($skill in $script:Skills) { $found[$skill.Name] = $skill }
     $script:CustomCommands = @($found.get_Values())
+    [void](Get-InstructionFile)
 }
 
 function Read-FrontMatter {
@@ -6184,11 +6288,9 @@ function Update-Skill {
     [OutputType([void])]
     param()
     $found = [ordered]@{}
-    $script:SkillProblems = @()
-    $project = Get-WorkingFolder
+    $project = Get-ProjectFolder
     $user = $script:UserFolder, $script:AgentsFolder
-    $own = (Join-Path $project '.pstui'), (Join-Path $project '.agents')
-    foreach ($parent in $user + @($own | Where-Object { $_ -notin $user })) {
+    foreach ($parent in $user + @(Get-ProjectConfigFolder)) {
         $inside = if ($parent -in $user) { '' } else { $project }
         $root = Join-Path $parent 'skills'
         try {
@@ -6196,7 +6298,7 @@ function Update-Skill {
             if (-not [IO.Directory]::Exists($root)) { continue }
             $folders = [IO.Directory]::GetDirectories($root) | Sort-Object
         }
-        catch { Add-SkillProblem $root $_.Exception; continue }
+        catch { Add-LoadProblem $root $_.Exception; continue }
         foreach ($folder in $folders) {
             $path = Join-Path $folder 'SKILL.md'
             try {
@@ -6205,18 +6307,25 @@ function Update-Skill {
                 $skill = ConvertTo-Skill $path
                 $found[$skill.Name] = $skill
             }
-            catch { Add-SkillProblem $path $_.Exception }
+            catch { Add-LoadProblem $path $_.Exception }
         }
     }
     $script:Skills = @($found.get_Values())
 }
 
-function Add-SkillProblem {
+function Add-LoadProblem {
     [OutputType([void])]
     param([string]$Path, [Exception]$Exception)
     $problem = "$Path was skipped. $(Get-ExceptionText $Exception)"
-    $script:SkillProblems += $problem
-    Write-AppLog 'skill.skipped' $problem
+    if ($problem -in $script:LoadProblems) { return }
+    $script:LoadProblems += $problem
+    Write-AppLog 'file.skipped' $problem
+}
+
+function Show-LoadProblem {
+    [OutputType([void])]
+    param()
+    foreach ($problem in $script:LoadProblems) { Add-Note $problem 'warn' }
 }
 
 function ConvertTo-Skill {
@@ -6339,7 +6448,7 @@ function Select-Skill {
     [OutputType([void])]
     param()
     Update-CustomCommand
-    foreach ($problem in $script:SkillProblems) { Add-Note $problem 'warn' }
+    Show-LoadProblem
     if ($script:Skills.Count -eq 0) {
         Set-Notice "No skills. Add folders with a SKILL.md to $(
             Join-Path $script:AgentsFolder 'skills')"
@@ -6419,6 +6528,7 @@ function Set-ToolFolder {
     $script:Session.cwd = $full
     Save-Session
     Update-CustomCommand
+    Show-LoadProblem
     Set-Notice "Working directory: $full" 'ok'
 }
 
@@ -7298,7 +7408,10 @@ function Invoke-Pstui {
     Write-AppLog 'app.files' (@(Get-LoadedFile) -join '; ')
     foreach ($note in $script:SettingNotes) { Write-AppLog 'settings.ignored' $note }
     if ($single) {
-        $script:SettingNotes | ForEach-Object { [Console]::Error.WriteLine($_) }
+        # The start log above has looked for AGENTS.md.
+        @($script:SettingNotes) + $script:LoadProblems | ForEach-Object {
+            [Console]::Error.WriteLine($_)
+        }
         $script:SaveConfig = $false
         $encoding = [Console]::OutputEncoding
         [Console]::OutputEncoding = $script:Utf8
@@ -7313,6 +7426,7 @@ function Invoke-Pstui {
         Update-WindowSize
         Update-CustomCommand
         foreach ($note in $script:SettingNotes) { Add-Note $note 'warn' }
+        Show-LoadProblem
         $agents = @(Get-InstructionFile)
         if ($agents.Count -gt 0) { Set-Notice "Using $($agents -join ', ')" }
         if ($script:Models.Count -eq 0) {
